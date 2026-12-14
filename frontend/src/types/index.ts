@@ -14,6 +14,8 @@ export type VisualCategory =
   | 'DIAGRAM' 
   | 'CODE' 
   | 'TABLE' 
+  | 'FORMULA'
+  | 'WHITEBOARD'
   | 'DEFINITION' 
   | 'EXAMPLE' 
   | 'DEMO' 
@@ -85,6 +87,9 @@ export interface FrameCapture {
   importance_score: number;
   concepts: string[];
   is_pinned: boolean;
+  region_id?: string | null;
+  confidence?: number;
+  topic_label?: string | null;
 }
 
 export interface TranscriptSegment {
@@ -151,4 +156,71 @@ export interface SystemStatus {
   active_session_id?: string;
   current_task_state: TaskState;
   system_load: Record<string, any>;
+  active_provider?: LLMProviderId;
+  active_model?: string;
+}
+
+export type LLMProviderId = 'ollama' | 'openai' | 'gemini' | 'claude';
+
+export interface ProviderConfigInfo {
+  provider: LLMProviderId;
+  display_name: string;
+  model_name: string;
+  recommended_models: string[];
+  is_active: boolean;
+  requires_api_key: boolean;
+  has_api_key: boolean;
+  api_key_hint: string;
+  base_url: string;
+  capabilities: string[];
+  allow_ollama_fallback: boolean;
+  auth_note: string;
+  ready: boolean;
+}
+
+export interface CaptureRegion {
+  id: string;
+  session_id?: string;
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  capture_mode: 'display' | 'window' | 'tab' | 'region';
+  is_active: boolean;
+  is_paused: boolean;
+}
+
+export interface TranscriptQualityEvent {
+  id: string;
+  session_id: string;
+  raw_text: string;
+  cleaned_text: string;
+  issue_type: string;
+  severity: string;
+  repetition_ratio: number;
+  timestamp_sec: number;
+  action_taken: string;
+  recoverable: boolean;
+  created_at: number;
+}
+
+export interface PreviewSlideMeta {
+  slide_number: number;
+  layout: string;
+  kicker: string;
+  title: string;
+  bullets: string[];
+  evidence_timestamp: string;
+  image_url?: string;
+}
+
+export interface ValidationReport {
+  passed: boolean;
+  slide_count: number;
+  overflow_warnings: number;
+  min_font_pt: number;
+  unique_images_used: number;
+  duplicate_images: number;
+  layouts_used: string[];
 }

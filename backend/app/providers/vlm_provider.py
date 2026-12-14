@@ -30,7 +30,8 @@ class LocalOllamaVLMProvider(VLMProvider):
                 write=10.0,
                 pool=settings.OLLAMA_CONNECT_TIMEOUT_SEC
             )
-            self._client = httpx.AsyncClient(timeout=timeout)
+            is_local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
+            self._client = httpx.AsyncClient(timeout=timeout, trust_env=not is_local)
         return self._client
 
     async def is_available(self, force_refresh: bool = False) -> bool:
@@ -68,6 +69,29 @@ class LocalOllamaVLMProvider(VLMProvider):
         return self.model
 
     async def analyze_image(self, image_path: str, prompt: str = "Analyze this educational slide") -> Dict[str, Any]:
+        # Route to active external Vision provider (OpenAI GPT / Google Gemini / Anthropic Claude) if enabled
+        if settings.ENABLE_LIVE_VLM:
+            try:
+                from backend.app.db.database import DatabaseManager
+                from backend.app.providers.provider_manager import provider_manager
+                active_cfg = DatabaseManager.get_active_provider_config()
+                active_name = active_cfg["provider_name"] if active_cfg else "ollama"
+                if active_name in ("openai", "gemini", "claude"):
+                    text_resp = await provider_manager.call_active_external_provider(
+                        provider_name=active_name,
+                        prompt=(
+                            "Analyze this educational screen frame. Return concise summary including category "
+                            "(TITLE, SLIDE, DIAGRAM, CODE, TABLE, FORMULA, WHITEBOARD, DEFINITION, LOW_VALUE) "
+                            "and key visible educational concepts."
+                        ),
+                        image_path=image_path,
+                        timeout=15.0,
+                    )
+                    if text_resp:
+                        return self._parse_vlm_response(text_resp, image_path)
+            except Exception as ext_vlm_err:
+                logger.debug(f"External VLM note: {ext_vlm_err}")
+
         # Fast path: If live VLM is disabled or no vision model is available, use ultra-fast OpenCV heuristics (<5ms)
         if not settings.ENABLE_LIVE_VLM:
             return self._heuristic_cv_analysis(image_path)
@@ -102,8 +126,8 @@ class LocalOllamaVLMProvider(VLMProvider):
 
     def _heuristic_cv_analysis(self, image_path: str) -> Dict[str, Any]:
         """
-        Uses OpenCV edge density, contour analysis, and aspect ratios to categorize
-        and score importance without needing heavy GPU models.
+        Content-aware OpenCV + visual classifier (<5ms) distinguishing:
+        DIAGRAM, FORMULA, CODE, TABLE, WHITEBOARD, SLIDE, TITLE, and LOW_VALUE (blank/camera/noise).
         """
         try:
             img = cv2.imread(image_path)
@@ -112,38 +136,65 @@ class LocalOllamaVLMProvider(VLMProvider):
                     "category": VisualCategory.SLIDE,
                     "visual_description": "Educational slide content",
                     "importance_score": 0.6,
-                    "concepts": ["Concept Overview"]
+                    "concepts": ["Concept Overview"],
+                    "is_educational": True,
                 }
-            
+
             h, w, _ = img.shape
             gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-            
-            # Edge detection to calculate visual complexity
             edges = cv2.Canny(gray, 50, 150)
-            edge_density = np.sum(edges > 0) / (h * w)
-            
-            # Find contours to detect diagram blocks / tables
+            edge_density = float(np.sum(edges > 0) / (h * w))
             contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             contour_count = len(contours)
-            
-            # Brightness variance
             mean_val, std_dev = cv2.meanStdDev(gray)
-            
-            # Heuristic classification
+            mean_lum = float(mean_val[0][0])
+            std_lum = float(std_dev[0][0])
+
+            # Detect dark code editor / terminal backgrounds with syntax highlights
+            hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            dark_ratio = float(np.sum(gray < 45) / (h * w))
+            bright_ratio = float(np.sum(gray > 215) / (h * w))
+            # Rough skin-tone HSV mask (to spot pure webcam closeups with negligible slide structure)
+            skin_mask = (hsv[:, :, 0] <= 22) & (hsv[:, :, 1] >= 40) & (hsv[:, :, 2] >= 70)
+            skin_ratio = float(np.sum(skin_mask) / (h * w))
+
             category = VisualCategory.SLIDE
             description = "Educational lecture slide"
-            importance = 0.7
+            importance = 0.72
             concepts = ["Core Topic"]
-            
-            if contour_count > 150 and edge_density > 0.08:
+            is_educational = True
+
+            if edge_density < 0.004 or std_lum < 10.0:
+                category = VisualCategory.LOW_VALUE
+                description = "Blank, transition, or low-information frame."
+                importance = 0.15
+                concepts = []
+                is_educational = False
+            elif skin_ratio > 0.38 and edge_density < 0.03:
+                category = VisualCategory.LOW_VALUE
+                description = "Speaker camera / movement frame without slide content."
+                importance = 0.2
+                concepts = []
+                is_educational = False
+            elif dark_ratio > 0.55 and edge_density > 0.03 and contour_count > 60:
+                category = VisualCategory.CODE
+                description = "Code editor, terminal output, or technical configuration snippet."
+                importance = 0.88
+                concepts = ["Implementation", "Code Walkthrough"]
+            elif bright_ratio > 0.65 and 0.018 <= edge_density <= 0.06 and contour_count > 45:
+                category = VisualCategory.WHITEBOARD
+                description = "Bright whiteboard or handwritten derivation / diagram."
+                importance = 0.90
+                concepts = ["Whiteboard Notes", "Derivation"]
+            elif contour_count > 150 and edge_density > 0.08:
                 category = VisualCategory.DIAGRAM
                 description = "Architecture or flow diagram illustrating process relationships."
                 importance = 0.95
                 concepts = ["Architecture", "System Flow", "Relationships"]
-            elif edge_density < 0.015 and std_dev[0][0] < 30:
+            elif edge_density < 0.015 and std_lum < 32:
                 category = VisualCategory.TITLE
                 description = "Section header or introduction slide."
-                importance = 0.3
+                importance = 0.35
                 concepts = ["Introduction"]
             elif 50 < contour_count <= 150:
                 category = VisualCategory.TABLE if edge_density > 0.05 else VisualCategory.DEFINITION
@@ -160,7 +211,8 @@ class LocalOllamaVLMProvider(VLMProvider):
                 "category": category,
                 "visual_description": description,
                 "importance_score": round(float(importance), 2),
-                "concepts": concepts
+                "concepts": concepts,
+                "is_educational": is_educational,
             }
         except Exception as e:
             logger.error(f"Heuristic CV analysis error: {e}")
@@ -168,7 +220,8 @@ class LocalOllamaVLMProvider(VLMProvider):
                 "category": VisualCategory.SLIDE,
                 "visual_description": "Lecture visual",
                 "importance_score": 0.5,
-                "concepts": []
+                "concepts": [],
+                "is_educational": True,
             }
 
     def _parse_vlm_response(self, text: str, image_path: str) -> Dict[str, Any]:

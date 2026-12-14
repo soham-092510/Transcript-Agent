@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ChatMessage, TeacherMode, LearningSession } from '../types';
 import { FormattedAnswer } from './FormattedAnswer';
+import { AITeacherOrb } from './AITeacherOrb';
 
 interface ChatInterfaceProps {
   session: LearningSession;
@@ -130,30 +131,37 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
     }
   };
 
+  const orbState = isRecording
+    ? 'listening'
+    : isLoading
+    ? 'thinking'
+    : speakingId
+    ? 'speaking'
+    : 'idle';
+
   return (
-    <div className="flex-1 flex flex-col h-full bg-[#0B0F17] overflow-hidden relative text-slate-200">
+    <div className="flex-1 flex flex-col h-full bg-transparent overflow-hidden relative text-slate-200">
       {/* Mode Selector Header Bar */}
-      <div className="px-6 py-2.5 border-b border-slate-800 bg-slate-900/80 backdrop-blur-md flex items-center justify-between gap-4 overflow-x-auto shadow-sm">
+      <div className="px-6 py-3 border-b border-cyan-500/20 bg-slate-950/70 backdrop-blur-xl flex items-center justify-between gap-4 overflow-x-auto shadow-sm">
         <div className="flex items-center gap-1.5 overflow-x-auto py-1 scrollbar-none">
           {MODES.slice(0, 7).map((m) => (
             <button
               key={m.id}
               onClick={() => setSelectedMode(m.id)}
-              className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
                 selectedMode === m.id
-                  ? 'bg-slate-800 text-sky-400 border border-sky-400/40 shadow-metallic-subtle font-bold'
-                  : 'bg-slate-850/60 hover:bg-slate-800 text-slate-300 border border-slate-700/60'
+                  ? 'bg-gradient-to-r from-cyan-500 to-sky-600 text-white shadow-[0_0_16px_rgba(34,211,238,0.3)] font-bold'
+                  : 'bg-slate-900/75 hover:bg-slate-800 text-slate-300 border border-slate-700/70'
               }`}
             >
               <span>{m.icon}</span>
               <span>{m.label}</span>
             </button>
           ))}
-          {/* More modes dropdown */}
           <select
             value={selectedMode}
             onChange={(e) => setSelectedMode(e.target.value as TeacherMode)}
-            className="bg-slate-850 hover:bg-slate-800 text-slate-300 font-semibold text-xs rounded-full px-3 py-1 border border-slate-700/80 focus:border-sky-400 outline-none cursor-pointer"
+            className="bg-slate-900 hover:bg-slate-800 text-slate-200 font-semibold text-xs rounded-full px-3 py-1.5 border border-cyan-500/30 focus:border-cyan-400 outline-none cursor-pointer"
           >
             {MODES.slice(7).map((m) => (
               <option key={m.id} value={m.id} className="bg-slate-900 text-slate-200">
@@ -163,34 +171,31 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
           </select>
         </div>
 
-        <div className="text-[11px] text-slate-400 font-mono whitespace-nowrap">
-          Grounded in: <span className="text-sky-400 font-bold">{session.title.slice(0, 24)}...</span>
+        <div className="text-[11px] text-slate-400 font-mono whitespace-nowrap hidden md:block">
+          Grounded in: <span className="text-cyan-300 font-bold">{session.title.slice(0, 26)}</span>
         </div>
       </div>
 
       {/* Messages Feed */}
       <div className="flex-1 overflow-y-auto px-6 py-6 space-y-6">
         {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center max-w-xl mx-auto space-y-4">
-            <div className="w-14 h-14 rounded-2xl bg-slate-800 border border-slate-700 text-sky-400 flex items-center justify-center shadow-metallic-subtle">
-              <GraduationCap className="w-7 h-7" />
-            </div>
+          <div className="h-full flex flex-col items-center justify-center text-center max-w-2xl mx-auto space-y-5">
+            <AITeacherOrb state={orbState} size={96} />
             <div>
-              <h3 className="text-xl font-bold text-slate-100 tracking-tight">Your AI Teacher is Ready</h3>
-              <p className="text-sm text-slate-400 mt-1">
-                Ask anything about your captured lesson. Answers are grounded in the lecture audio and slide diagrams.
+              <h3 className="text-xl font-bold text-white tracking-tight">AI Teacher Companion</h3>
+              <p className="text-xs text-slate-300 mt-1 max-w-md mx-auto">
+                Voice & multimodal tutor grounded in your lecture transcripts, OCR slides, and concept graph. Choose any prompt or ask below.
               </p>
             </div>
 
-            {/* Quick Suggestions */}
-            <div className="grid grid-cols-2 gap-2.5 w-full pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 w-full pt-2">
               {SUGGESTIONS.map((s, idx) => (
                 <button
                   key={idx}
                   onClick={() => onSendMessage(s, selectedMode)}
-                  className="text-left p-3.5 rounded-2xl metallic-card border border-slate-700/70 hover:border-slate-500 hover:bg-slate-850 text-xs text-slate-300 hover:text-slate-100 transition-all group cursor-pointer shadow-metallic-subtle"
+                  className="ll-cmd-panel text-left p-3.5 rounded-2xl text-xs text-slate-200 hover:text-white transition-all group cursor-pointer"
                 >
-                  <span className="text-sky-400 font-bold block mb-1">Prompt #{idx + 1}</span>
+                  <span className="text-cyan-400 font-bold block mb-1 text-[11px]">Prompt #{idx + 1}</span>
                   "{s}"
                 </button>
               ))}
@@ -211,8 +216,8 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               <div
                 className={`rounded-2xl px-5 py-4 text-sm leading-relaxed ${
                   msg.sender === 'user'
-                    ? 'bg-gradient-to-r from-sky-600 to-slate-700 text-white rounded-tr-none shadow-md border border-sky-400/30'
-                    : 'metallic-card border border-slate-700/80 text-slate-200 rounded-tl-none shadow-metallic-subtle'
+                    ? 'bg-gradient-to-r from-cyan-600 to-blue-700 text-white rounded-tr-none shadow-lg border border-cyan-400/40'
+                    : 'll-cmd-panel text-slate-200 rounded-tl-none'
                 }`}
               >
                 {/* Mode Tag */}
@@ -310,7 +315,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
       </div>
 
       {/* Input Bar */}
-      <div className="p-4 border-t border-slate-800 bg-slate-900/90 backdrop-blur-md shadow-sm">
+      <div className="p-4 border-t border-cyan-500/20 bg-slate-950/75 backdrop-blur-xl shadow-sm">
         <form onSubmit={handleSubmit} className="relative flex items-center">
           <textarea
             rows={1}
@@ -323,16 +328,16 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
               }
             }}
             placeholder={`Ask your AI Teacher (${MODES.find(m => m.id === selectedMode)?.label})...`}
-            className="w-full bg-slate-850 border border-slate-700/80 focus:bg-slate-800 focus:border-sky-400/60 rounded-2xl pl-4 pr-28 py-3 text-sm text-slate-100 placeholder-slate-400 focus:outline-none resize-none transition-all shadow-inner"
+            className="w-full bg-slate-900/90 border border-cyan-500/25 focus:border-cyan-400 rounded-2xl pl-4 pr-28 py-3 text-sm text-white placeholder-slate-400 focus:outline-none resize-none transition-all shadow-inner"
           />
 
-          <div className="absolute right-2 flex items-center gap-1">
+          <div className="absolute right-2 flex items-center gap-1.5">
             <button
               type="button"
               onClick={handleVoiceInput}
               title={isRecording ? 'Stop Recording' : 'Voice Input'}
               className={`p-2 rounded-xl transition-colors cursor-pointer ${
-                isRecording ? 'bg-red-500 text-white animate-pulse' : 'hover:bg-slate-800 text-slate-400 hover:text-slate-200'
+                isRecording ? 'bg-rose-500 text-white animate-pulse' : 'hover:bg-slate-800 text-slate-300 hover:text-cyan-300'
               }`}
             >
               {isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -341,7 +346,7 @@ export const ChatInterface: React.FC<ChatInterfaceProps> = ({
             <button
               type="submit"
               disabled={!inputText.trim() || isLoading}
-              className="p-2 rounded-xl metallic-accent-btn disabled:opacity-40 text-white transition-all shadow-sm cursor-pointer"
+              className="p-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 disabled:opacity-40 text-white transition-all shadow-md cursor-pointer"
             >
               <Send className="w-4 h-4" />
             </button>

@@ -13,6 +13,7 @@ import { LearnerProfileView } from './components/LearnerProfileView';
 import { StartLearningModal } from './components/StartLearningModal';
 import { AutoPilotModal } from './components/AutoPilotModal';
 import { SettingsModal } from './components/SettingsModal';
+import { AuthModal } from './components/AuthModal';
 
 import { api, getApiBase, setBackendUrl } from './services/api';
 import { SessionWebSocketClient } from './services/websocket';
@@ -26,7 +27,8 @@ import {
   QuizQuestion, 
   LearnerProfile, 
   SystemStatus, 
-  TeacherMode 
+  TeacherMode,
+  CaptureRegion
 } from './types';
 
 import { ModernStudioLayout } from './components/ModernStudioLayout';
@@ -45,6 +47,8 @@ export function App() {
   const [systemStatus, setSystemStatus] = useState<SystemStatus | null>(null);
 
   const [isCapturing, setIsCapturing] = useState(false);
+  const [interruptedSession, setInterruptedSession] = useState<LearningSession | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ id: string; email: string; name: string; picture: string } | null>(null);
   const [visualEnabled, setVisualEnabled] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [isChatLoading, setIsChatLoading] = useState(false);
@@ -52,6 +56,7 @@ export function App() {
   const [startModalOpen, setStartModalOpen] = useState(false);
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [selectedPreviewId, setSelectedPreviewId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [interimSpeech, setInterimSpeech] = useState<string>('');
@@ -64,14 +69,43 @@ export function App() {
   const [customBackendInput, setCustomBackendInput] = useState('');
   const [showBackendConfig, setShowBackendConfig] = useState(false);
 
+  // LearnLens 2.0 State: Region Capture, Active Provider, & Transcript Quality
+  const [captureMode, setCaptureMode] = useState<'display' | 'window' | 'tab' | 'region'>('tab');
+  const [captureRegions, setCaptureRegions] = useState<CaptureRegion[]>([]);
+  const [isMonitoringPaused, setIsMonitoringPaused] = useState(false);
+  const [activeProvider, setActiveProvider] = useState<string>('ollama');
+  const [activeModel, setActiveModel] = useState<string>('qwen2.5:latest');
+  const [qualityWarningCount, setQualityWarningCount] = useState<number>(0);
+
   const wsClientRef = useRef<SessionWebSocketClient | null>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const quizInputRef = useRef<HTMLInputElement>(null);
 
-  // Initial load with retry loop
+  // Initial load with retry loop and user profile check
   useEffect(() => {
+    const stored = api.getStoredUserProfile();
+    if (stored) setCurrentUser(stored);
+    api.getCurrentUser().then(u => {
+      if (u) setCurrentUser(u);
+    }).catch(() => {});
     loadInitialData();
   }, []);
+
+  // Accidental navigation and tab closure protection during active capture
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (isCapturing) {
+        e.preventDefault();
+        e.returnValue = 'Live lecture capture is currently in progress! Navigating away or going back will pause your screen share stream. Do you want to exit?';
+        return e.returnValue;
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isCapturing]);
+
 
   const loadInitialData = async (retries = 6, delayMs = 1200) => {
     setIsLoadingInitial(true);
@@ -104,6 +138,8 @@ export function App() {
       try {
         const status = await api.getSystemStatus();
         setSystemStatus(status);
+        if (status.active_provider) setActiveProvider(status.active_provider);
+        if (status.active_model) setActiveModel(status.active_model);
 
         let sessList = await api.listSessions();
         if (!sessList || sessList.length === 0) {
@@ -118,12 +154,31 @@ export function App() {
         setSessions(sessList || []);
 
         if (sessList && sessList.length > 0) {
-          const preferredSession =
-            sessList.find(s => s.id === 'demo_cybersecurity_module_2') ||
-            sessList.find(s => s.is_pinned) ||
-            sessList.find(s => (s.concept_count || 0) > 0) ||
-            sessList[0];
-          await selectSession(preferredSession);
+          const savedSessionId =
+            typeof window !== 'undefined'
+              ? window.localStorage.getItem('LEARNLENS_ACTIVE_SESSION_ID')
+              : null;
+          const wasRecording =
+            typeof window !== 'undefined'
+              ? window.localStorage.getItem('LEARNLENS_WAS_CAPTURING') === 'true'
+              : false;
+
+          let preferredSession: LearningSession | undefined;
+          if (savedSessionId) {
+            preferredSession = sessList.find((s) => s.id === savedSessionId);
+          }
+          if (!preferredSession) {
+            preferredSession =
+              sessList.find((s) => (s.concept_count || 0) > 0 || (s.screenshot_count || 0) > 0) ||
+              sessList[0];
+          }
+
+          if (preferredSession) {
+            await selectSession(preferredSession);
+            if (wasRecording) {
+              setInterruptedSession(preferredSession);
+            }
+          }
         }
         setIsLoadingInitial(false);
         setConnectionError(null);
@@ -161,13 +216,17 @@ export function App() {
   const selectSession = async (s: LearningSession) => {
     setActiveSession(s);
     try {
-      const [cList, fList, tList, qList, pObj, mList] = await Promise.all([
+      window.localStorage.setItem('LEARNLENS_ACTIVE_SESSION_ID', s.id);
+    } catch (_) {}
+    try {
+      const [cList, fList, tList, qList, pObj, mList, rList] = await Promise.all([
         api.getConcepts(s.id),
         api.getFrames(s.id),
         api.getTranscript(s.id),
         api.getQuizQuestions(s.id),
         api.getLearnerProfile(s.id),
-        api.getChatHistory(s.id)
+        api.getChatHistory(s.id),
+        api.getCaptureRegions(s.id).catch(() => [])
       ]);
 
       setConcepts(cList);
@@ -176,6 +235,9 @@ export function App() {
       setQuizQuestions(qList);
       setLearnerProfile(pObj);
       setChatMessages(mList);
+      setCaptureRegions(rList || []);
+      mediaCaptureManager.setCaptureRegions(rList || []);
+      setQualityWarningCount(0);
 
       // Connect WebSocket
       if (wsClientRef.current) {
@@ -220,6 +282,9 @@ export function App() {
               return [...prev, ...additions];
             });
           }
+        },
+        onTranscriptQualityWarning: () => {
+          setQualityWarningCount(prev => prev + 1);
         }
       });
       wsClientRef.current.connect();
@@ -231,13 +296,19 @@ export function App() {
 
   // Start Learning via Native Screen/Tab Sharing
   const startMediaObservation = async () => {
+    const surfaceMap: Record<string, 'browser' | 'window' | 'monitor'> = {
+      tab: 'browser',
+      region: 'browser',
+      window: 'window',
+      display: 'monitor',
+    };
     return await mediaCaptureManager.startCapture({
-      onFrameCaptured: (b64, sec, force) => {
+      onFrameCaptured: (b64, sec, force, regionId) => {
         if (visualEnabled && wsClientRef.current) {
-          wsClientRef.current.sendFrameCapture(b64, sec, force);
+          wsClientRef.current.sendFrameCapture(b64, sec, force, regionId);
         }
       },
-      onTranscriptChunk: (text, sec, speaker) => {
+      onTranscriptChunk: (text, sec, speaker, sourceType) => {
         setInterimSpeech('');
         if (audioEnabled && wsClientRef.current) {
           wsClientRef.current.sendTranscriptChunk(text, sec, speaker || 'Speaker');
@@ -254,8 +325,41 @@ export function App() {
       onStopped: () => {
         setInterimSpeech('');
         setIsCapturing(false);
+        try {
+          window.localStorage.removeItem('LEARNLENS_WAS_CAPTURING');
+        } catch (_) {}
       }
-    });
+    }, { displaySurface: surfaceMap[captureMode] || 'browser' });
+  };
+
+  const handleChangeCaptureRegions = async (nextRegions: CaptureRegion[]) => {
+    const removed = captureRegions.filter(oldR => !nextRegions.some(nr => nr.id === oldR.id));
+    setCaptureRegions(nextRegions);
+    mediaCaptureManager.setCaptureRegions(nextRegions);
+    if (activeSession) {
+      for (const rem of removed) {
+        api.deleteCaptureRegion(activeSession.id, rem.id).catch(() => {});
+      }
+      for (const r of nextRegions) {
+        api.saveCaptureRegion(activeSession.id, {
+          id: r.id,
+          label: r.label,
+          x: r.x,
+          y: r.y,
+          width: r.width,
+          height: r.height,
+          capture_mode: r.capture_mode,
+          is_active: r.is_active,
+          is_paused: r.is_paused,
+        }).catch(() => {});
+      }
+    }
+  };
+
+  const handleToggleMonitoringPause = () => {
+    const nextPaused = !isMonitoringPaused;
+    setIsMonitoringPaused(nextPaused);
+    mediaCaptureManager.setMonitoringPaused(nextPaused);
   };
 
   const handleConfirmStart = async (title: string, platform: string) => {
@@ -277,6 +381,9 @@ export function App() {
         setSessions(prev => [newSession, ...prev]);
         await selectSession(newSession);
         setIsCapturing(true);
+        try {
+          window.localStorage.setItem('LEARNLENS_WAS_CAPTURING', 'true');
+        } catch (_) {}
         setCurrentTab('live');
       }
     } catch (e: any) {
@@ -303,6 +410,9 @@ export function App() {
       const ok = await startMediaObservation();
       if (ok) {
         setIsCapturing(true);
+        try {
+          window.localStorage.setItem('LEARNLENS_WAS_CAPTURING', 'true');
+        } catch (_) {}
         setCurrentTab('live');
       }
     } catch (e: any) {
@@ -334,6 +444,9 @@ export function App() {
     }
     mediaCaptureManager.stopCapture();
     setIsCapturing(false);
+    try {
+      window.localStorage.removeItem('LEARNLENS_WAS_CAPTURING');
+    } catch (_) {}
     setInterimMinuteText('');
     if (activeSession) {
       api.stopAgent(activeSession.id);
@@ -445,6 +558,15 @@ export function App() {
 
   const handleDeleteSession = async (id: string) => {
     await api.deleteSession(id);
+    try {
+      if (window.localStorage.getItem('LEARNLENS_ACTIVE_SESSION_ID') === id) {
+        window.localStorage.removeItem('LEARNLENS_ACTIVE_SESSION_ID');
+      }
+      if (interruptedSession?.id === id) {
+        setInterruptedSession(null);
+        window.localStorage.removeItem('LEARNLENS_WAS_CAPTURING');
+      }
+    } catch (_) {}
     const remaining = sessions.filter(s => s.id !== id);
     setSessions(remaining);
     if (activeSession?.id === id) {
@@ -555,6 +677,7 @@ export function App() {
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
         onOpenSettings={() => setSettingsOpen(true)}
+        masteryPercent={learnerProfile ? Math.round((learnerProfile.practice_accuracy || 0) * 100) : 0}
       />
 
       {/* Main Content Area */}
@@ -571,7 +694,54 @@ export function App() {
           setVisualEnabled={setVisualEnabled}
           audioEnabled={audioEnabled}
           setAudioEnabled={setAudioEnabled}
+          currentUser={currentUser}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          activeProvider={activeProvider}
+          activeModel={activeModel}
+          onOpenSettings={() => setSettingsOpen(true)}
         />
+
+        {/* Interrupted Session Recovery Notification Banner */}
+        {interruptedSession && !isCapturing && (
+          <div className="bg-gradient-to-r from-amber-500/20 via-orange-500/15 to-transparent border-b border-amber-500/40 px-4 py-2.5 flex items-center justify-between text-xs text-amber-200 backdrop-blur-md shrink-0 shadow-lg animate-in fade-in duration-200">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-2 w-2 relative">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+              </span>
+              <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Previous session <strong>"{interruptedSession.title}"</strong> was interrupted when leaving or refreshing. All previous slides and transcripts are safely saved in the database!
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => {
+                  setInterruptedSession(null);
+                  try {
+                    window.localStorage.removeItem('LEARNLENS_WAS_CAPTURING');
+                  } catch (_) {}
+                  handleStartObservationForActive();
+                }}
+                className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold rounded-lg transition-colors cursor-pointer text-xs flex items-center gap-1.5 shadow-sm"
+              >
+                <Radio className="w-3 h-3 text-slate-950" />
+                Resume Screen Share
+              </button>
+              <button
+                onClick={() => {
+                  setInterruptedSession(null);
+                  try {
+                    window.localStorage.removeItem('LEARNLENS_WAS_CAPTURING');
+                  } catch (_) {}
+                }}
+                className="px-2.5 py-1 text-slate-400 hover:text-slate-200 text-xs transition-colors cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* View Switcher */}
         {activeSession ? (
@@ -637,6 +807,22 @@ export function App() {
                 onGeneratePPT={handleGeneratePPT}
                 onGeneratePDF={handleGeneratePDF}
                 onTakeQuiz={() => setCurrentTab('quiz')}
+                captureMode={captureMode}
+                onChangeCaptureMode={setCaptureMode}
+                captureRegions={captureRegions}
+                onChangeCaptureRegions={handleChangeCaptureRegions}
+                isMonitoringPaused={isMonitoringPaused}
+                onToggleMonitoringPause={handleToggleMonitoringPause}
+                qualityWarningCount={qualityWarningCount}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onVoiceTurnCompleted={(res) => {
+                  if (res?.message) {
+                    setChatMessages(prev => [...prev, res.message]);
+                  }
+                  if (activeSession) {
+                    api.getConcepts(activeSession.id).then(setConcepts).catch(() => {});
+                  }
+                }}
               />
             )}
 
@@ -655,6 +841,7 @@ export function App() {
 
             {currentTab === 'transcript' && (
               <TranscriptViewer
+                sessionId={activeSession.id}
                 segments={segments}
                 onTeachSegment={(seg) => {
                   handleSendMessage(`Explain this segment from [${seg.timestamp_formatted}]: "${seg.text}"`, 'simple');
@@ -663,12 +850,17 @@ export function App() {
                 onSelectTimestamp={(ts) => {
                   setCurrentTab('slides');
                 }}
+                onSegmentRecovered={() => {
+                  api.getTranscript(activeSession.id).then(setSegments).catch(() => {});
+                }}
               />
             )}
 
             {currentTab === 'artifacts' && (
               <StudyArtifacts
                 session={activeSession}
+                frames={frames}
+                captureRegions={captureRegions}
                 onGeneratePPT={handleGeneratePPT}
                 onGeneratePDF={handleGeneratePDF}
               />
@@ -913,6 +1105,18 @@ export function App() {
       <SettingsModal
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        onProviderChanged={(prov, mod) => {
+          setActiveProvider(prov);
+          setActiveModel(mod);
+        }}
+      />
+
+      {/* Google OAuth & Account Security Modal */}
+      <AuthModal
+        isOpen={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        currentUser={currentUser}
+        onAuthChange={setCurrentUser}
       />
     </div>
   );

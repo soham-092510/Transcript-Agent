@@ -5,7 +5,9 @@ export interface SessionWSEvents {
   /** Called while the current 60-second window is still accumulating */
   onTranscriptInterim?: (text: string, timestampFormatted: string, speaker: string) => void;
   onFrameAnalyzed?: (frame: FrameCapture) => void;
+  onFrameFiltered?: (info: { reason: string; region_id?: string; timestamp_sec: number }) => void;
   onConceptsUpdated?: (newConcepts: Concept[]) => void;
+  onTranscriptQualityWarning?: (warning: { issue_type: string; action: string; raw_preview: string; timestamp_sec: number }) => void;
   onStatusChange?: (status: string) => void;
 }
 
@@ -122,8 +124,12 @@ export class SessionWebSocketClient {
             );
           } else if (payload.event === 'frame_analyzed') {
             this.events.onFrameAnalyzed?.(payload.frame);
+          } else if (payload.event === 'frame_filtered') {
+            this.events.onFrameFiltered?.(payload);
           } else if (payload.event === 'concepts_updated') {
             this.events.onConceptsUpdated?.(payload.new_concepts || []);
+          } else if (payload.event === 'transcript_quality_warning') {
+            this.events.onTranscriptQualityWarning?.(payload);
           }
         } catch (e) {
           console.error('[LearnLens WS] Error parsing message', e);
@@ -212,7 +218,7 @@ export class SessionWebSocketClient {
     }
   }
 
-  sendFrameCapture(imageBase64: string, timestampSec: number, force: boolean = false) {
+  sendFrameCapture(imageBase64: string, timestampSec: number, force: boolean = false, regionId?: string) {
     if (this.socket && this.socket.readyState === WebSocket.OPEN) {
       // Guard against saturated buffer to prevent memory bloat
       if (this.socket.bufferedAmount > 800000 && !force) {
@@ -223,7 +229,8 @@ export class SessionWebSocketClient {
           type: 'frame_capture',
           image_base64: imageBase64,
           timestamp_sec: timestampSec,
-          force
+          force,
+          region_id: regionId || null
         }));
       } catch (e) {
         console.warn('Failed to send frame capture:', e);

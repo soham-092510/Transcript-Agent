@@ -20,6 +20,8 @@ class VisualCategory(str, Enum):
     DIAGRAM = "DIAGRAM"
     CODE = "CODE"
     TABLE = "TABLE"
+    FORMULA = "FORMULA"
+    WHITEBOARD = "WHITEBOARD"
     DEFINITION = "DEFINITION"
     EXAMPLE = "EXAMPLE"
     DEMO = "DEMO"
@@ -57,6 +59,9 @@ class TranscriptSegment(BaseModel):
     timestamp_formatted: str
     speaker: Optional[str] = "Instructor"
     text: str
+    raw_text: Optional[str] = None
+    quality_status: str = "CLEAN"
+    source_type: str = "whisper"
     confidence: float = 0.95
     topic: Optional[str] = "General"
     associated_frame_id: Optional[str] = None
@@ -76,6 +81,9 @@ class FrameCapture(BaseModel):
     importance_score: float = 0.5
     concepts: List[str] = []
     is_pinned: bool = False
+    region_id: Optional[str] = None
+    confidence: float = 0.85
+    topic_label: Optional[str] = None
 
 # Concept
 class Concept(BaseModel):
@@ -157,45 +165,55 @@ class LearningSession(BaseModel):
     question_count: int = 0
 
 # API Request/Response models
+class GoogleAuthRequest(BaseModel):
+    id_token: str = Field(..., min_length=20, max_length=4096)
+
+class AuthUserResponse(BaseModel):
+    id: str
+    email: str
+    name: str
+    picture: str = ""
+    token: str
+
 class CreateSessionRequest(BaseModel):
-    title: str
-    source_platform: Optional[str] = "Chrome Tab"
-    source_url_or_title: Optional[str] = "Authorized Educational Tab"
+    title: str = Field(..., min_length=1, max_length=120)
+    source_platform: Optional[str] = Field("Chrome Tab", max_length=60)
+    source_url_or_title: Optional[str] = Field("Authorized Educational Tab", max_length=255)
 
 class UpdateSessionRequest(BaseModel):
-    title: Optional[str] = None
+    title: Optional[str] = Field(None, max_length=120)
     is_pinned: Optional[bool] = None
     tags: Optional[List[str]] = None
 
 class ChatRequest(BaseModel):
     session_id: str
-    message: str
+    message: str = Field(..., min_length=1, max_length=4000)
     mode: TeacherMode = TeacherMode.SIMPLE
     cross_session: bool = False
 
 class CommandRequest(BaseModel):
     session_id: str
-    command: str
+    command: str = Field(..., min_length=1, max_length=500)
 
 class PPTGenerateRequest(BaseModel):
     session_id: str
     style: PPTStyle = PPTStyle.TEACHING
-    slide_count: int = 8
-    custom_focus: Optional[str] = None
+    slide_count: int = Field(default=8, ge=1, le=30)
+    custom_focus: Optional[str] = Field(None, max_length=255)
 
 class PDFGenerateRequest(BaseModel):
     session_id: str
-    pdf_type: str = "teaching_report"  # "visual_pack" or "teaching_report"
+    pdf_type: str = Field("teaching_report", max_length=50)  # "visual_pack" or "teaching_report"
 
 class PinItemRequest(BaseModel):
-    item_type: str  # "concept" | "frame" | "message" | "segment"
-    item_id: str
+    item_type: str = Field(..., max_length=30)  # "concept" | "frame" | "message" | "segment"
+    item_id: str = Field(..., max_length=100)
     is_pinned: bool = True
 
 class CustomQuizRequest(BaseModel):
-    concept_name: str
+    concept_name: str = Field(..., min_length=1, max_length=120)
     num_questions: int = Field(default=5, ge=1, le=20)
-    difficulty: Optional[str] = "MEDIUM"
+    difficulty: Optional[str] = Field("MEDIUM", max_length=20)
 
 class SystemStatusResponse(BaseModel):
     ollama_connected: bool
@@ -205,3 +223,86 @@ class SystemStatusResponse(BaseModel):
     active_session_id: Optional[str] = None
     current_task_state: TaskState = TaskState.IDLE
     system_load: Dict[str, Any] = {}
+    active_provider: str = "ollama"
+    active_model: str = "qwen2.5:latest"
+
+
+# ----------------- LEARNLENS 2.0 SCHEMAS -----------------
+class CaptureRegion(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    session_id: str
+    label: str = "Primary Slide Region"
+    x: float = Field(0.0, ge=0.0, le=1.0)
+    y: float = Field(0.0, ge=0.0, le=1.0)
+    width: float = Field(1.0, gt=0.0, le=1.0)
+    height: float = Field(1.0, gt=0.0, le=1.0)
+    capture_mode: str = "region"  # "display" | "window" | "tab" | "region"
+    is_active: bool = True
+    is_paused: bool = False
+    created_at: float = Field(default_factory=time.time)
+    updated_at: float = Field(default_factory=time.time)
+
+class CaptureRegionRequest(BaseModel):
+    label: str = Field("Slide Region", max_length=80)
+    x: float = Field(0.0, ge=0.0, le=1.0)
+    y: float = Field(0.0, ge=0.0, le=1.0)
+    width: float = Field(1.0, gt=0.01, le=1.0)
+    height: float = Field(1.0, gt=0.01, le=1.0)
+    capture_mode: str = Field("region", max_length=30)
+    is_active: bool = True
+    is_paused: bool = False
+
+class ProviderSwitchRequest(BaseModel):
+    provider: str = Field(..., pattern="^(ollama|openai|gemini|claude)$")
+    model_name: Optional[str] = Field(None, max_length=120)
+    api_key: Optional[str] = Field(None, max_length=512)
+    base_url: Optional[str] = Field(None, max_length=255)
+    allow_ollama_fallback: Optional[bool] = None
+    auth_mode: Optional[str] = Field("api_key", max_length=30)
+
+class AgentExecuteRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=4000)
+    mode: Optional[TeacherMode] = TeacherMode.SIMPLE
+    source: str = Field("text", max_length=20)  # "voice" | "text"
+    confirm_action: bool = False
+    current_timestamp_sec: Optional[float] = None
+    active_frame_id: Optional[str] = None
+
+class VoiceInteractionRequest(BaseModel):
+    transcript: str = Field(..., min_length=1, max_length=2000)
+    confirm_action: bool = False
+    current_timestamp_sec: Optional[float] = None
+    active_frame_id: Optional[str] = None
+    voice_mode: str = Field("push_to_talk", max_length=30)
+
+class TranscriptQualityEvent(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    session_id: str
+    raw_text: str
+    cleaned_text: str
+    issue_type: str
+    severity: str = "medium"
+    repetition_ratio: float = 0.0
+    timestamp_sec: float = 0.0
+    action_taken: str = "cleaned"
+    recoverable: bool = True
+    created_at: float = Field(default_factory=time.time)
+
+class ConceptRelationship(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    session_id: str
+    source_concept: str
+    target_concept: str
+    relation_type: str = "related_to"
+    evidence_timestamp: Optional[str] = None
+    evidence_frame_id: Optional[str] = None
+    confidence: float = 0.85
+
+class ArtifactGenerateStudioRequest(BaseModel):
+    artifact_type: str = Field("ppt", max_length=40)  # "ppt" | "slide_pdf" | "teaching_report" | "visual_pack" | "flashcards" | "concept_map" | "revision_sheet" | "formula_sheet"
+    style: PPTStyle = PPTStyle.TEACHING
+    slide_count: int = Field(default=10, ge=3, le=25)
+    custom_focus: Optional[str] = Field(None, max_length=255)
+    time_window_minutes: Optional[int] = Field(None, ge=1, le=240)
+    use_active_provider: bool = True
+

@@ -33,6 +33,7 @@ interface SidebarProps {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
   onOpenSettings?: () => void;
+  masteryPercent?: number;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -50,15 +51,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   searchQuery,
   setSearchQuery,
   onOpenSettings,
+  masteryPercent = 0,
 }) => {
-  // Recent sessions fallback items if empty for pixel-perfect initial preview
-  const displayRecent = sessions.length > 0 ? sessions : [
-    { id: 'demo1', title: 'TLS 1.3', source_platform: 'YouTube' } as any,
-    { id: 'demo2', title: 'Neural Networks', source_platform: 'Coursera' } as any,
-    { id: 'demo3', title: 'Python Basics', source_platform: 'Udemy' } as any,
-    { id: 'demo4', title: 'Machine Learning', source_platform: 'YouTube' } as any,
-    { id: 'demo5', title: 'Cyber Security', source_platform: 'Chrome Tab' } as any
-  ];
+  const filteredSessions = sessions.filter((s) => {
+    if (!searchQuery || !searchQuery.trim()) return true;
+    const q = searchQuery.toLowerCase().trim();
+    return (
+      (s.title && s.title.toLowerCase().includes(q)) ||
+      (s.source_platform && s.source_platform.toLowerCase().includes(q))
+    );
+  });
+
 
   return (
     <aside className="w-56 bg-slate-900/60 backdrop-blur-xl border-r border-white/10 flex flex-col h-screen select-none shrink-0 z-30 shadow-2xl">
@@ -134,59 +137,111 @@ export const Sidebar: React.FC<SidebarProps> = ({
           />
         </div>
 
-        {/* RECENT SECTION */}
-        <div className="space-y-1 pt-2 border-t border-white/10">
-          <p className="px-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-            RECENT
-          </p>
+        {/* SESSIONS SECTION */}
+        <div className="space-y-1 pt-2 border-t border-white/10 flex-1 flex flex-col min-h-[160px]">
+          <div className="flex items-center justify-between px-2 mb-1">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+              SESSIONS ({sessions.length})
+            </p>
+          </div>
 
-          <div className="space-y-0.5">
-            {displayRecent.slice(0, 5).map((sess, idx) => {
-              const isSelected = activeSession?.id === sess.id || (idx === 0 && !activeSession);
-              return (
-                <div
-                  key={sess.id || idx}
-                  onClick={() => onSelectSession(sess)}
-                  className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
-                    isSelected
-                      ? 'bg-slate-800 text-sky-400 font-semibold border border-slate-700 shadow-metallic-subtle'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0 pr-1">
-                    <FileText className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-sky-400' : 'text-slate-500'}`} />
-                    <span className="truncate text-[11px]">{sess.title}</span>
+          {/* Search Box */}
+          {sessions.length > 3 && (
+            <div className="px-1 mb-1.5">
+              <div className="relative">
+                <Search className="w-3 h-3 absolute left-2 top-2 text-slate-400 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter sessions..."
+                  className="w-full bg-slate-950/60 border border-slate-800 rounded-lg pl-6 pr-2 py-1 text-[11px] text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-sky-500 transition-colors"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1 overflow-y-auto max-h-[220px] pr-1 scrollbar-thin scrollbar-thumb-slate-800">
+            {filteredSessions.length > 0 ? (
+              filteredSessions.map((sess, idx) => {
+                const isSelected = activeSession?.id === sess.id;
+                return (
+                  <div
+                    key={sess.id || idx}
+                    onClick={() => onSelectSession(sess)}
+                    className={`group flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-slate-800 text-sky-400 font-semibold border border-slate-700 shadow-metallic-subtle'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex flex-col min-w-0 pr-1 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <FileText className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-sky-400' : 'text-slate-500'}`} />
+                        <span className="truncate text-[11px] font-medium">{sess.title}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5 pl-5 text-[9px] text-slate-500">
+                        {sess.screenshot_count ? (
+                          <span className="text-sky-400/90 font-mono">{sess.screenshot_count} slides</span>
+                        ) : null}
+                        {sess.source_platform && (
+                          <span className="truncate">· {sess.source_platform}</span>
+                        )}
+                      </div>
+                    </div>
+                    {sess.id !== 'demo_cybersecurity_module_2' && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(`Delete session "${sess.title}"?`)) {
+                            onDeleteSession(sess.id);
+                          }
+                        }}
+                        title="Delete Session"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded text-slate-500 hover:text-rose-400 transition-opacity"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
-                  {sess.id !== 'demo1' && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeleteSession(sess.id);
-                      }}
-                      title="Delete"
-                      className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-slate-500 hover:text-rose-400 transition-opacity"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })
+            ) : (
+              <div className="px-2 py-3 text-center text-[10px] text-slate-500 italic">
+                {searchQuery ? 'No matching sessions' : 'No recorded sessions yet'}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Bottom Information Cards Matching Reference Image */}
-      <div className="p-3 border-t border-slate-800 space-y-2.5 bg-transparent shrink-0">
-        {/* Today's Learning Card */}
-        <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-1.5">
-          <div className="flex items-center justify-between text-[10px] font-bold text-slate-400">
-            <span>Today's Learning</span>
-            <span className="text-slate-200 font-mono">3h 42m</span>
+      {/* Bottom Mastery Ring + Settings Matching Command Center Layout */}
+      <div className="p-3 border-t border-cyan-500/15 space-y-2.5 bg-transparent shrink-0">
+        <div className="p-2.5 rounded-xl ll-cmd-panel flex items-center gap-3">
+          <div className="relative w-11 h-11 shrink-0 flex items-center justify-center">
+            <svg viewBox="0 0 36 36" className="w-11 h-11 -rotate-90">
+              <circle cx="18" cy="18" r="15" fill="none" stroke="rgba(148,163,184,0.18)" strokeWidth="3.5" />
+              <circle
+                cx="18"
+                cy="18"
+                r="15"
+                fill="none"
+                stroke="#22D3EE"
+                strokeWidth="3.5"
+                strokeDasharray={`${Math.max(8, Math.round((masteryPercent / 100) * 94.2))} 100`}
+                strokeLinecap="round"
+              />
+            </svg>
+            <span className="absolute text-[10px] font-bold text-white font-mono">
+              {masteryPercent}%
+            </span>
           </div>
-          {/* Metallic Progress Bar */}
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-            <div className="bg-gradient-to-r from-sky-400 to-slate-400 h-full w-[65%] rounded-full shadow-metallic-subtle" />
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Learning Progress</p>
+            <p className="text-xs font-bold text-cyan-300 truncate">Overall Mastery</p>
+            <p className="text-[10px] text-emerald-400 font-semibold">
+              {activeSession ? `${activeSession.concept_count || 0} concepts mapped` : 'Select a session'}
+            </p>
           </div>
         </div>
 
@@ -205,6 +260,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
           <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-sky-300 transition-transform group-hover:translate-x-0.5" />
         </button>
+
+        {onOpenSettings && (
+          <button
+            onClick={onOpenSettings}
+            className="w-full py-2 px-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-sky-500/40 flex items-center justify-between text-xs font-semibold text-slate-300 hover:text-sky-300 transition-all cursor-pointer"
+          >
+            <span className="flex items-center gap-2">
+              <Settings className="w-3.5 h-3.5 text-sky-400" />
+              AI Provider & Audio Settings
+            </span>
+            <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+          </button>
+        )}
       </div>
     </aside>
   );

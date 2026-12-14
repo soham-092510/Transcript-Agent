@@ -127,7 +127,7 @@ export const QuizPracticeModal: React.FC<QuizPracticeModalProps> = ({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0B0F17] p-6 lg:p-8 space-y-6 relative">
+    <div className="flex-1 overflow-y-auto bg-transparent p-6 lg:p-8 space-y-6 relative">
       {/* Custom Quiz Dialog Modal */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6 animate-in fade-in">
@@ -284,7 +284,7 @@ export const QuizPracticeModal: React.FC<QuizPracticeModalProps> = ({
 
       {/* Main View: Empty State */}
       {(!questions || questions.length === 0) ? (
-        <div className="flex-1 overflow-y-auto bg-[#0B0F17] p-8 flex flex-col items-center justify-center text-center space-y-5">
+        <div className="flex-1 overflow-y-auto bg-transparent p-8 flex flex-col items-center justify-center text-center space-y-5">
           <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-slate-800 to-slate-900 border border-slate-700/80 flex items-center justify-center text-sky-400 shadow-metallic-subtle">
             <HelpCircle className="w-8 h-8" />
           </div>

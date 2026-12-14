@@ -63,6 +63,14 @@ class TaskAgentService:
         if cmd_clean in ["stop", "finish", "end session"]:
             return self.stop(session_id)
 
+        if cmd_clean in ["status", "state", "health", "task status"]:
+            st = self.get_state(session_id)
+            return {
+                "status": "OK",
+                "state": st.value,
+                "message": f"Session {session_id} is currently {st.value}."
+            }
+
         if "generate ppt" in cmd_clean or "create presentation" in cmd_clean or "make ppt" in cmd_clean:
             from backend.app.services.ppt_service import ppt_service
             ppt_file = await ppt_service.generate_presentation(session_id)

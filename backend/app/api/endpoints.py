@@ -8,13 +8,20 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.app.core.config import settings
+from backend.app.core.security import (
+    verify_google_id_token, create_session_token, get_current_user_optional, get_current_user
+)
 from backend.app.models.schemas import (
     LearningSession, CreateSessionRequest, UpdateSessionRequest,
     TranscriptSegment, FrameCapture, Concept, ChatMessage,
     ChatRequest, CommandRequest, PPTGenerateRequest, PDFGenerateRequest,
-    PinItemRequest, SystemStatusResponse, TaskState, TeacherMode, CustomQuizRequest
+    PinItemRequest, SystemStatusResponse, TaskState, TeacherMode, CustomQuizRequest,
+    GoogleAuthRequest, AuthUserResponse, CaptureRegion, CaptureRegionRequest,
+    ProviderSwitchRequest, AgentExecuteRequest, VoiceInteractionRequest,
+    ArtifactGenerateStudioRequest
 )
 from backend.app.db.database import DatabaseManager, get_session_dir, resolve_frame_path
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query, Depends
 from backend.app.services.screenshot_service import screenshot_service
 from backend.app.services.knowledge_service import knowledge_service
 from backend.app.services.rag_service import rag_service
@@ -26,11 +33,36 @@ from backend.app.services.quiz_service import quiz_service
 from backend.app.services.demo_service import demo_service
 from backend.app.services.video_import_service import video_import_service
 from backend.app.services.hyper_ingest_service import hyper_ingest_service
+from backend.app.services.agents_service import orchestrator_agent, LearningStrategyAgent
+from backend.app.services.artifact_studio_service import artifact_studio_service
 from backend.app.providers.llm_provider import llm_provider
+from backend.app.providers.provider_manager import provider_manager
 from backend.app.providers.transcription_provider import transcription_provider
 from backend.app.providers.ocr_provider import ocr_provider
 
 router = APIRouter()
+
+# ----------------- AUTHENTICATION -----------------
+@router.post("/auth/google", response_model=AuthUserResponse)
+async def authenticate_google(req: GoogleAuthRequest):
+    user_claims = await verify_google_id_token(req.id_token)
+    session_token = create_session_token(user_claims)
+    return AuthUserResponse(
+        id=user_claims["sub"],
+        email=user_claims["email"],
+        name=user_claims["name"],
+        picture=user_claims.get("picture", ""),
+        token=session_token
+    )
+
+@router.get("/auth/me")
+async def get_authenticated_profile(current_user: dict = Depends(get_current_user)):
+    return {
+        "id": current_user["sub"],
+        "email": current_user["email"],
+        "name": current_user["name"],
+        "picture": current_user.get("picture", "")
+    }
 
 # ----------------- SYSTEM STATUS & DEMO -----------------
 @router.get("/system/status", response_model=SystemStatusResponse)
@@ -39,6 +71,7 @@ async def get_system_status():
     models = await llm_provider.get_models() if ollama_ok else []
     whisper_ok = await transcription_provider.is_available()
     ocr_ok = await ocr_provider.is_available()
+    prov_status = provider_manager.get_all_provider_statuses()
 
     return SystemStatusResponse(
         ollama_connected=ollama_ok,
@@ -47,7 +80,9 @@ async def get_system_status():
         ocr_available=ocr_ok,
         active_session_id=None,
         current_task_state=TaskState.IDLE,
-        system_load={"cpu": "Normal", "memory": "Available"}
+        system_load={"cpu": "Normal", "memory": "Available"},
+        active_provider=prov_status["active_provider"],
+        active_model=prov_status["active_model"],
     )
 
 @router.post("/demo/seed")
@@ -228,7 +263,14 @@ async def get_frame_image(frame_id: str):
         if not resolved and row["thumbnail_path"]:
             resolved = resolve_frame_path(row["thumbnail_path"], row["session_id"])
         if resolved and resolved.is_file():
-            return FileResponse(str(resolved), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+            return FileResponse(
+                str(resolved),
+                media_type="image/jpeg",
+                headers={
+                    "Cache-Control": "public, max-age=604800, immutable",
+                    "ETag": f'"{frame_id}"'
+                }
+            )
         
         # Return elegant SVG slide visual fallback
         svg_data = generate_fallback_slide_svg(
@@ -236,7 +278,7 @@ async def get_frame_image(frame_id: str):
             description=row["visual_description"] or "Lecture Slide Capture",
             timestamp_str=row["timestamp_formatted"] or "00:00"
         )
-        return Response(content=svg_data, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+        return Response(content=svg_data, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600", "ETag": f'"svg-{frame_id}"'})
 
     # Even for unknown ID, return graceful generic slide fallback rather than 404
     svg_data = generate_fallback_slide_svg("SLIDE", "Lecture Slide Capture", "00:00")
@@ -258,7 +300,14 @@ async def get_frame_thumbnail(frame_id: str):
         if not resolved and row["image_path"]:
             resolved = resolve_frame_path(row["image_path"], row["session_id"])
         if resolved and resolved.is_file():
-            return FileResponse(str(resolved), media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+            return FileResponse(
+                str(resolved),
+                media_type="image/jpeg",
+                headers={
+                    "Cache-Control": "public, max-age=604800, immutable",
+                    "ETag": f'"thumb-{frame_id}"'
+                }
+            )
 
         # Return elegant SVG slide thumbnail fallback
         svg_data = generate_fallback_slide_svg(
@@ -266,7 +315,7 @@ async def get_frame_thumbnail(frame_id: str):
             description=row["visual_description"] or "Lecture Slide Capture",
             timestamp_str=row["timestamp_formatted"] or "00:00"
         )
-        return Response(content=svg_data, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600"})
+        return Response(content=svg_data, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=3600", "ETag": f'"svg-thumb-{frame_id}"'})
 
     svg_data = generate_fallback_slide_svg("SLIDE", "Lecture Slide Capture", "00:00")
     return Response(content=svg_data, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=300"})
@@ -321,14 +370,19 @@ async def stop_agent(session_id: str):
 # ----------------- PPT & PDF EXPORTS -----------------
 @router.post("/sessions/{session_id}/generate-ppt")
 async def generate_ppt(session_id: str, req: PPTGenerateRequest):
-    output_path = await ppt_service.generate_presentation(
+    res = await ppt_service.generate_presentation_with_report(
         session_id=session_id,
         style=req.style,
         slide_count=req.slide_count,
         custom_focus=req.custom_focus
     )
-    filename = os.path.basename(output_path)
-    return {"status": "SUCCESS", "filename": filename, "download_url": f"/api/exports/{session_id}/{filename}"}
+    return {
+        "status": "SUCCESS",
+        "filename": res["filename"],
+        "download_url": res["download_url"],
+        "preview_slides": res.get("preview_slides", []),
+        "validation_report": res.get("validation_report", {}),
+    }
 
 @router.post("/sessions/{session_id}/generate-pdf")
 async def generate_pdf(session_id: str, req: PDFGenerateRequest):
@@ -341,29 +395,58 @@ async def generate_pdf(session_id: str, req: PDFGenerateRequest):
 
 @router.get("/exports/{session_id}/{filename}")
 async def download_export(session_id: str, filename: str):
-    session_dir = get_session_dir(session_id)
+    from pathlib import Path
+    # Sanitize session_id to alphanumeric/dash/underscore
+    safe_session_id = "".join(c for c in session_id if c.isalnum() or c in ("-", "_"))
+    if not safe_session_id:
+        raise HTTPException(status_code=400, detail="Invalid session identifier.")
+
+    # Sanitize filename strictly to base name (reject any directory traversal characters)
+    safe_filename = Path(filename).name
+    if not safe_filename or safe_filename in (".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid export filename.")
+
+    session_dir = get_session_dir(safe_session_id)
     exports_dir = session_dir / "exports"
-    target = exports_dir / filename
+    target = exports_dir / safe_filename
+
+    # Containment check: target must strictly resolve inside exports_dir
+    try:
+        resolved_target = target.resolve()
+        resolved_exports = exports_dir.resolve()
+        if not resolved_target.is_relative_to(resolved_exports):
+            raise HTTPException(status_code=403, detail="Access denied: path traversal attempt detected.")
+    except Exception:
+        raise HTTPException(status_code=403, detail="Access denied.")
+
     if not target.exists() and exports_dir.exists():
-        ext = os.path.splitext(filename)[1].lower()
-        if not ext and "pdf" in filename.lower():
+        ext = os.path.splitext(safe_filename)[1].lower()
+        if not ext and "pdf" in safe_filename.lower():
             ext = ".pdf"
-        elif not ext and "ppt" in filename.lower():
+        elif not ext and "ppt" in safe_filename.lower():
             ext = ".pptx"
         if ext:
             matching = sorted(exports_dir.glob(f"*{ext}"), key=lambda p: p.stat().st_mtime, reverse=True)
             if matching:
                 target = matching[0]
-                filename = target.name
+                safe_filename = target.name
 
     if not target.exists():
-        raise HTTPException(status_code=404, detail=f"Export file '{filename}' not found for session {session_id}")
-    media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation" if filename.endswith(".pptx") else "application/pdf"
+        raise HTTPException(status_code=404, detail=f"Export file '{safe_filename}' not found for session {safe_session_id}")
+    if safe_filename.endswith(".pptx"):
+        media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    elif safe_filename.endswith(".png"):
+        media_type = "image/png"
+    else:
+        media_type = "application/pdf"
     return FileResponse(
         str(target),
         media_type=media_type,
-        filename=filename,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'}
+        filename=safe_filename,
+        headers={
+            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+            "Cache-Control": "private, max-age=3600"
+        }
     )
 
 @router.get("/sessions/{session_id}/export/{filename}")
@@ -542,5 +625,185 @@ async def update_system_settings(req: SystemSettingsUpdate):
     if req.enable_live_whisper is not None:
         settings.ENABLE_LIVE_WHISPER = req.enable_live_whisper
     return {"status": "UPDATED", "settings": await get_system_settings()}
+
+
+# ----------------- CAPTURE REGIONS MANAGEMENT -----------------
+@router.get("/sessions/{session_id}/regions", response_model=List[CaptureRegion])
+async def list_capture_regions(session_id: str):
+    return DatabaseManager.get_capture_regions(session_id)
+
+@router.post("/sessions/{session_id}/regions", response_model=CaptureRegion)
+async def create_capture_region(session_id: str, req: CaptureRegionRequest):
+    if not DatabaseManager.get_session(session_id):
+        raise HTTPException(status_code=404, detail="Session not found")
+    region = CaptureRegion(
+        session_id=session_id,
+        label=req.label,
+        x=req.x,
+        y=req.y,
+        width=req.width,
+        height=req.height,
+        capture_mode=req.capture_mode,
+        is_active=req.is_active,
+        is_paused=req.is_paused,
+    )
+    return DatabaseManager.save_capture_region(region)
+
+@router.put("/sessions/{session_id}/regions/{region_id}", response_model=CaptureRegion)
+async def update_capture_region(session_id: str, region_id: str, req: CaptureRegionRequest):
+    region = CaptureRegion(
+        id=region_id,
+        session_id=session_id,
+        label=req.label,
+        x=req.x,
+        y=req.y,
+        width=req.width,
+        height=req.height,
+        capture_mode=req.capture_mode,
+        is_active=req.is_active,
+        is_paused=req.is_paused,
+    )
+    return DatabaseManager.save_capture_region(region)
+
+@router.delete("/sessions/{session_id}/regions/{region_id}")
+async def delete_capture_region(session_id: str, region_id: str):
+    deleted = DatabaseManager.delete_capture_region(region_id, session_id=session_id)
+    return {"status": "DELETED" if deleted else "NOT_FOUND"}
+
+
+# ----------------- UNIFIED SINGLE-ACTIVE LLM PROVIDER SWITCHING -----------------
+@router.get("/providers")
+async def get_providers_status():
+    return provider_manager.get_all_provider_statuses()
+
+@router.post("/providers/switch")
+async def switch_llm_provider(req: ProviderSwitchRequest):
+    result = await provider_manager.switch_provider(
+        provider_name=req.provider,
+        model_name=req.model_name,
+        api_key=req.api_key,
+        base_url=req.base_url,
+        allow_ollama_fallback=req.allow_ollama_fallback,
+        verify_live=True,
+    )
+    return result
+
+@router.post("/providers/health")
+async def check_llm_provider_health(req: ProviderSwitchRequest):
+    return await provider_manager.validate_provider_health(
+        provider_name=req.provider,
+        api_key_override=req.api_key,
+        base_url_override=req.base_url,
+        model_override=req.model_name,
+    )
+
+
+# ----------------- MULTI-AGENT ORCHESTRATOR & VOICE COMPANION -----------------
+@router.post("/sessions/{session_id}/agent/execute")
+async def execute_agent_orchestrator(session_id: str, req: AgentExecuteRequest):
+    return await orchestrator_agent.execute(
+        session_id=session_id,
+        query=req.query,
+        mode=req.mode or TeacherMode.SIMPLE,
+        source=req.source,
+        confirm_action=req.confirm_action,
+        current_timestamp_sec=req.current_timestamp_sec,
+        active_frame_id=req.active_frame_id,
+    )
+
+@router.post("/sessions/{session_id}/voice")
+async def voice_interaction_endpoint(session_id: str, req: VoiceInteractionRequest):
+    # Persist student voice utterance in chat history
+    user_msg = ChatMessage(
+        session_id=session_id,
+        sender="user",
+        text=req.transcript,
+        mode=TeacherMode.ASK_ANYTHING,
+    )
+    DatabaseManager.add_chat_message(user_msg)
+    result = await orchestrator_agent.execute(
+        session_id=session_id,
+        query=req.transcript,
+        mode=TeacherMode.SIMPLE,
+        source="voice",
+        confirm_action=req.confirm_action,
+        current_timestamp_sec=req.current_timestamp_sec,
+        active_frame_id=req.active_frame_id,
+    )
+    return result
+
+@router.get("/sessions/{session_id}/agent/tasks")
+async def list_agent_tasks(session_id: str):
+    return DatabaseManager.get_agent_tasks(session_id)
+
+
+# ----------------- TRANSCRIPT QUALITY & WHISPER CONFIGURATION -----------------
+@router.get("/sessions/{session_id}/transcript-quality")
+async def get_transcript_quality_diagnostics(session_id: str):
+    events = DatabaseManager.get_transcript_quality_events(session_id)
+    segments = DatabaseManager.get_transcript_segments(session_id)
+    return {
+        "session_id": session_id,
+        "segment_count": len(segments),
+        "quarantined_or_cleaned_count": len(events),
+        "events": [e.dict() for e in events],
+        "whisper_model": transcription_provider.model_size,
+        "whisper_language": transcription_provider.language or "auto",
+    }
+
+@router.post("/sessions/{session_id}/transcript-quality/{event_id}/recover")
+async def recover_quarantined_transcript(session_id: str, event_id: str):
+    events = DatabaseManager.get_transcript_quality_events(session_id, limit=100)
+    target = next((e for e in events if e.id == event_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Transcript quality event not found")
+    min_idx = int(target.timestamp_sec // 60)
+    seg = DatabaseManager.upsert_minute_transcript_segment(
+        session_id=session_id,
+        minute_start_sec=min_idx * 60.0,
+        timestamp_end=target.timestamp_sec + 2.0,
+        timestamp_formatted=screenshot_service.format_timestamp(min_idx * 60.0),
+        speaker="Instructor",
+        new_text=target.raw_text,
+        raw_text=target.raw_text,
+        quality_status="RECOVERED",
+        source_type="manual_recovery",
+    )
+    return {"status": "RECOVERED", "segment": seg}
+
+class WhisperConfigureRequest(BaseModel):
+    model_size: Optional[str] = None
+    language: Optional[str] = None
+
+@router.post("/system/whisper/configure")
+async def configure_whisper_engine(req: WhisperConfigureRequest):
+    return transcription_provider.configure_model(model_size=req.model_size, language=req.language)
+
+
+# ----------------- KNOWLEDGE GRAPH & LEARNING STRATEGY -----------------
+@router.get("/sessions/{session_id}/knowledge-graph")
+async def get_session_knowledge_graph(session_id: str):
+    return knowledge_service.get_knowledge_graph(session_id)
+
+@router.get("/sessions/{session_id}/learning-strategy")
+async def get_session_learning_strategy(session_id: str):
+    return LearningStrategyAgent.evaluate_gaps(session_id)
+
+
+# ----------------- NOTEBOOKLM-STYLE ARTIFACT STUDIO -----------------
+@router.post("/sessions/{session_id}/artifacts/generate")
+async def generate_studio_artifact(session_id: str, req: ArtifactGenerateStudioRequest):
+    return await artifact_studio_service.generate_artifact(
+        session_id=session_id,
+        artifact_type=req.artifact_type,
+        style=req.style,
+        slide_count=req.slide_count,
+        custom_focus=req.custom_focus,
+        time_window_minutes=req.time_window_minutes,
+    )
+
+@router.get("/sessions/{session_id}/artifacts/jobs")
+async def list_artifact_jobs(session_id: str):
+    return DatabaseManager.get_artifact_jobs(session_id)
 
 

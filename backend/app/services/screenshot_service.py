@@ -67,73 +67,85 @@ class ScreenshotIntelligenceService:
         session_id: str,
         image_bytes: bytes,
         timestamp_sec: float,
-        force_capture: bool = False
+        force_capture: bool = False,
+        region_id: Optional[str] = None,
     ) -> Optional[FrameCapture]:
         """
         Evaluate frame:
-        1. Compute dHash.
-        2. Check similarity against the latest frame in this session.
-        3. If significant change detected (or force_capture is True), run OCR & VLM classification.
-        4. Save image and thumbnail.
-        5. Persist to DB and update session state.
+        1. Compute dHash scoped per (session_id, region_id).
+        2. Check similarity against the latest frame for that region.
+        3. Filter non-educational camera movement/blank transitions unless force_capture=True.
+        4. Save image and thumbnail + persist to DB with topic & confidence.
+        5. Trigger async OCR + multimodal concept linking.
         """
         try:
             pil_image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
             cur_hash = cls.calculate_dhash(pil_image)
-            
-            # Check against latest frame for this session
-            last_saved = cls._last_seen.get(session_id)
+            cache_key = f"{session_id}::{region_id or 'full'}"
+
+            last_saved = cls._last_seen.get(cache_key)
             if not last_saved:
-                last_db_frame = DatabaseManager.get_latest_frame(session_id)
+                last_db_frame = DatabaseManager.get_latest_frame(session_id, region_id=region_id)
                 if last_db_frame and last_db_frame.p_hash:
                     last_saved = {
                         "p_hash": last_db_frame.p_hash,
                         "timestamp_sec": last_db_frame.timestamp_sec,
                         "saved_at": time.time() - 10,
-                        "ocr_text": last_db_frame.ocr_text or ""
+                        "ocr_text": last_db_frame.ocr_text or "",
                     }
-                    cls._last_seen[session_id] = last_saved
+                    cls._last_seen[cache_key] = last_saved
 
             if not force_capture and last_saved and last_saved.get("p_hash"):
                 last_hash = last_saved["p_hash"]
                 dist = cls.hamming_distance(cur_hash, last_hash)
-                
-                # Check cooldown: minimum 1.5 seconds between slides unless force_capture
+
+                # Brief 0.9s debounce unless forced so fast slide flips are captured cleanly
                 time_since_last = time.time() - last_saved.get("saved_at", 0)
-                if time_since_last < 1.5:
+                if time_since_last < 0.9:
                     return None
-                
-                # If distance is too small, it's a duplicate or stationary slide
+
                 if dist < settings.PERCEPTUAL_HASH_DIFF_THRESHOLD:
                     return None
 
-            # Generate file paths
             session_dir = get_session_dir(session_id)
             screenshots_dir = session_dir / "screenshots"
-            
+
             formatted_time = cls.format_timestamp(timestamp_sec)
             safe_ts = formatted_time.replace(":", "-")
-            filename = f"frame_{safe_ts}_{int(time.time() * 1000) % 10000}.jpg"
-            thumb_name = f"thumb_{safe_ts}_{int(time.time() * 1000) % 10000}.jpg"
-            
+            region_tag = f"_{region_id[:6]}" if region_id else ""
+            ms_tag = int(time.time() * 1000) % 10000
+            filename = f"frame_{safe_ts}{region_tag}_{ms_tag}.jpg"
+            thumb_name = f"thumb_{safe_ts}{region_tag}_{ms_tag}.jpg"
+
             img_path = screenshots_dir / filename
             thumb_path = screenshots_dir / thumb_name
-            
-            # Save original image (optimized JPEG)
+
             pil_image.save(img_path, "JPEG", quality=85)
-            
-            # Save thumbnail
+
             thumb_img = pil_image.copy()
             thumb_img.thumbnail((320, 180), Image.Resampling.LANCZOS)
             thumb_img.save(thumb_path, "JPEG", quality=80)
-            
-            # Use ultra-fast Computer Vision heuristics (<5ms) for immediate classification
+
+            # Content-aware visual heuristics (<5ms)
             cv_res = vlm_provider._heuristic_cv_analysis(str(img_path))
             category = cv_res.get("category", VisualCategory.SLIDE)
             description = cv_res.get("visual_description", "Lecture visual")
-            importance = cv_res.get("importance_score", 0.7)
+            importance = float(cv_res.get("importance_score", 0.7))
             concepts = cv_res.get("concepts", [])
-                
+            is_educational = cv_res.get("is_educational", True)
+
+            # Drop low-value blank/camera-only frames if not forced (and delete temp JPEGs).
+            # Important: never overwrite _last_seen on a dropped low-value frame so the very next real slide transition is not debounced!
+            if not force_capture and (not is_educational or category == VisualCategory.LOW_VALUE):
+                try:
+                    if img_path.exists():
+                        img_path.unlink()
+                    if thumb_path.exists():
+                        thumb_path.unlink()
+                except Exception:
+                    pass
+                return None
+
             frame_capture = FrameCapture(
                 session_id=session_id,
                 timestamp_sec=timestamp_sec,
@@ -145,30 +157,31 @@ class ScreenshotIntelligenceService:
                 visual_description=description,
                 category=category,
                 importance_score=importance,
-                concepts=concepts
+                concepts=concepts,
+                region_id=region_id,
+                confidence=round(min(0.98, max(0.55, importance)), 2),
+                topic_label=concepts[0] if concepts else None,
             )
-            
-            # Persist to DB immediately so UI and slide reel update with zero lag
+
             DatabaseManager.add_frame(frame_capture)
 
-            # Update in-memory tracker
-            cls._last_seen[session_id] = {
+            cls._last_seen[cache_key] = {
                 "p_hash": cur_hash,
                 "timestamp_sec": timestamp_sec,
                 "saved_at": time.time(),
-                "ocr_text": ""
+                "ocr_text": "",
             }
 
-            # Asynchronously run OCR & knowledge extraction in background so meet never freezes
             asyncio.create_task(cls._enrich_frame_async(
                 session_id=session_id,
                 frame_id=frame_capture.id,
                 img_path=str(img_path),
-                formatted_time=formatted_time
+                formatted_time=formatted_time,
+                timestamp_sec=timestamp_sec,
             ))
 
             return frame_capture
-            
+
         except Exception as e:
             logger.error(f"Error processing frame: {e}", exc_info=True)
             return None
@@ -176,8 +189,15 @@ class ScreenshotIntelligenceService:
     _enrich_semaphore: Optional[asyncio.Semaphore] = None
 
     @classmethod
-    async def _enrich_frame_async(cls, session_id: str, frame_id: str, img_path: str, formatted_time: str):
-        """Non-blocking background worker that enriches frame with OCR text and deep concepts."""
+    async def _enrich_frame_async(
+        cls,
+        session_id: str,
+        frame_id: str,
+        img_path: str,
+        formatted_time: str,
+        timestamp_sec: float = 0.0,
+    ):
+        """Non-blocking background worker that enriches frame with OCR, formula classification, and multimodal links."""
         if cls._enrich_semaphore is None:
             cls._enrich_semaphore = asyncio.Semaphore(2)
         async with cls._enrich_semaphore:
@@ -188,7 +208,15 @@ class ScreenshotIntelligenceService:
                 if ocr_text:
                     updates["ocr_text"] = ocr_text
                     if len(ocr_text) > settings.MIN_OCR_CHARS_SIGNIFICANT:
-                        updates["importance_score"] = 0.85
+                        updates["importance_score"] = 0.88
+                    # Detect mathematical equations / formulas in OCR text
+                    if any(sym in ocr_text for sym in ["=", "∑", "∫", "√", "lim ", "dx", "θ", "σ", "∇"]) and len(ocr_text) > 10:
+                        updates["category"] = VisualCategory.FORMULA.value
+                        updates["visual_description"] = "Mathematical formula / derivation slide"
+                    # Derive topic label from first significant OCR headline
+                    first_lines = [l.strip() for l in ocr_text.split("\n") if 4 <= len(l.strip()) <= 70]
+                    if first_lines:
+                        updates["topic_label"] = first_lines[0]
 
                 if settings.ENABLE_LIVE_VLM:
                     try:
@@ -202,12 +230,22 @@ class ScreenshotIntelligenceService:
                 if updates:
                     DatabaseManager.update_frame_metadata(frame_id, updates)
 
-                # Extract concepts if significant OCR text is discovered
+                # Multimodal timeline linking: link nearby transcript segments (+/- 45s) to this frame
+                try:
+                    conn_segments = DatabaseManager.get_transcript_segments(session_id)
+                    nearby_seg = next(
+                        (s for s in conn_segments if abs((s.timestamp_start or 0.0) - timestamp_sec) <= 45.0),
+                        None,
+                    )
+                    context_snippet = f" {nearby_seg.text[:160]}" if nearby_seg else ""
+                except Exception:
+                    context_snippet = ""
+
                 if ocr_text and len(ocr_text.strip()) > 15:
                     await knowledge_service.extract_knowledge_from_chunk(
                         session_id=session_id,
-                        transcript_text=f"Slide Title/Notes: {ocr_text}",
-                        timestamp_formatted=formatted_time
+                        transcript_text=f"Slide Title/Notes: {ocr_text}.{context_snippet}",
+                        timestamp_formatted=formatted_time,
                     )
             except Exception as e:
                 logger.debug(f"Background frame enrichment note: {e}")

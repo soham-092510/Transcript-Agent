@@ -146,21 +146,111 @@ export const getExportDownloadUrl = (pathOrUrl: string): string => {
 
 export const API_BASE = getApiBase();
 
+export const getAuthToken = (): string | null => {
+  if (typeof window !== 'undefined') {
+    try {
+      return window.localStorage.getItem('LEARNLENS_AUTH_TOKEN');
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+export const setAuthToken = (token: string | null) => {
+  if (typeof window !== 'undefined') {
+    try {
+      if (token) {
+        window.localStorage.setItem('LEARNLENS_AUTH_TOKEN', token);
+      } else {
+        window.localStorage.removeItem('LEARNLENS_AUTH_TOKEN');
+        window.localStorage.removeItem('LEARNLENS_USER_PROFILE');
+      }
+    } catch {}
+  }
+};
+
+export const getAuthHeaders = (extraHeaders: Record<string, string> = {}): Record<string, string> => {
+  const token = getAuthToken();
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+};
+
 export const api = {
+  // Authentication
+  async authenticateGoogle(idToken: string): Promise<{ id: string; email: string; name: string; picture: string; token: string }> {
+    const res = await fetch(`${API_BASE}/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id_token: idToken })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || 'Authentication failed');
+    }
+    const data = await res.json();
+    setAuthToken(data.token);
+    try {
+      window.localStorage.setItem('LEARNLENS_USER_PROFILE', JSON.stringify(data));
+    } catch {}
+    return data;
+  },
+
+  async getCurrentUser(): Promise<{ id: string; email: string; name: string; picture: string } | null> {
+    const token = getAuthToken();
+    if (!token) return null;
+    try {
+      const res = await fetch(`${API_BASE}/auth/me`, {
+        headers: getAuthHeaders()
+      });
+      if (!res.ok) {
+        setAuthToken(null);
+        return null;
+      }
+      return await res.json();
+    } catch {
+      return null;
+    }
+  },
+
+  getStoredUserProfile(): { id: string; email: string; name: string; picture: string } | null {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = window.localStorage.getItem('LEARNLENS_USER_PROFILE');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return null;
+  },
+
+  logoutUser() {
+    setAuthToken(null);
+  },
+
   // System Status & Demo
   async getSystemStatus(): Promise<SystemStatus> {
-    const res = await fetch(`${API_BASE}/system/status`);
+    const res = await fetch(`${API_BASE}/system/status`, {
+      headers: getAuthHeaders()
+    });
     return res.json();
   },
 
   async seedDemo(): Promise<{ status: string; session_id: string; message: string }> {
-    const res = await fetch(`${API_BASE}/demo/seed`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/demo/seed`, { 
+      method: 'POST',
+      headers: getAuthHeaders()
+    });
     return res.json();
   },
 
   // Sessions
   async listSessions(): Promise<LearningSession[]> {
-    const res = await fetch(`${API_BASE}/sessions`);
+    const res = await fetch(`${API_BASE}/sessions`, {
+      headers: getAuthHeaders()
+    });
     return res.json();
   },
 
@@ -457,6 +547,173 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
     });
+    return res.json();
+  },
+
+  // Unified Single-Active LLM Provider Switching
+  async getProviders(): Promise<{
+    active_provider: string;
+    active_model: string;
+    allow_ollama_fallback: boolean;
+    providers: any[];
+  }> {
+    const res = await fetch(`${API_BASE}/providers`, { headers: getAuthHeaders() });
+    return res.json();
+  },
+
+  async switchProvider(payload: {
+    provider: 'ollama' | 'openai' | 'gemini' | 'claude';
+    model_name?: string;
+    api_key?: string;
+    base_url?: string;
+    allow_ollama_fallback?: boolean;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/providers/switch`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async checkProviderHealth(payload: {
+    provider: 'ollama' | 'openai' | 'gemini' | 'claude';
+    model_name?: string;
+    api_key?: string;
+    base_url?: string;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/providers/health`, {
+      method: 'POST',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  // Capture Regions
+  async getCaptureRegions(sessionId: string): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/regions`);
+    return res.json();
+  },
+
+  async saveCaptureRegion(sessionId: string, region: {
+    id?: string;
+    label: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    capture_mode: string;
+    is_active: boolean;
+    is_paused: boolean;
+  }): Promise<any> {
+    const url = region.id
+      ? `${API_BASE}/sessions/${sessionId}/regions/${region.id}`
+      : `${API_BASE}/sessions/${sessionId}/regions`;
+    const method = region.id ? 'PUT' : 'POST';
+    const res = await fetch(url, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(region),
+    });
+    return res.json();
+  },
+
+  async deleteCaptureRegion(sessionId: string, regionId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/regions/${regionId}`, { method: 'DELETE' });
+    return res.json();
+  },
+
+  // Multi-Agent & Natural Voice Interaction
+  async executeAgent(sessionId: string, payload: {
+    query: string;
+    mode?: TeacherMode;
+    source?: 'text' | 'voice';
+    confirm_action?: boolean;
+    current_timestamp_sec?: number;
+    active_frame_id?: string;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/agent/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async sendVoiceInteraction(sessionId: string, payload: {
+    transcript: string;
+    confirm_action?: boolean;
+    current_timestamp_sec?: number;
+    active_frame_id?: string;
+    voice_mode?: string;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/voice`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    return res.json();
+  },
+
+  async getAgentTasks(sessionId: string): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/agent/tasks`);
+    return res.json();
+  },
+
+  // Transcript Quality Diagnostics & Whisper Configuration
+  async getTranscriptQuality(sessionId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/transcript-quality`);
+    return res.json();
+  },
+
+  async recoverTranscriptEvent(sessionId: string, eventId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/transcript-quality/${eventId}/recover`, { method: 'POST' });
+    return res.json();
+  },
+
+  async configureWhisper(model_size?: string, language?: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/system/whisper/configure`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model_size, language }),
+    });
+    return res.json();
+  },
+
+  // Knowledge Graph & Learning Strategy
+  async getKnowledgeGraph(sessionId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/knowledge-graph`);
+    return res.json();
+  },
+
+  async getLearningStrategy(sessionId: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/learning-strategy`);
+    return res.json();
+  },
+
+  // NotebookLM-Style Artifact Studio
+  async generateStudioArtifact(sessionId: string, payload: {
+    artifact_type: string;
+    style?: string;
+    slide_count?: number;
+    custom_focus?: string;
+    time_window_minutes?: number;
+  }): Promise<any> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/artifacts/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (data && data.download_url) {
+      data.download_url = getExportDownloadUrl(data.download_url);
+    }
+    return data;
+  },
+
+  async getArtifactJobs(sessionId: string): Promise<any[]> {
+    const res = await fetch(`${API_BASE}/sessions/${sessionId}/artifacts/jobs`);
     return res.json();
   }
 };

@@ -23,9 +23,14 @@ class Settings:
     OLLAMA_BASE_URL: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
     DEFAULT_LLM_MODEL: str = os.getenv("DEFAULT_LLM_MODEL", "qwen2.5:latest")
     DEFAULT_VLM_MODEL: str = os.getenv("DEFAULT_VLM_MODEL", "qwen2.5-vl:latest")
+    IS_CLOUD: bool = bool(os.getenv("RENDER"))
     WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "tiny.en")
     WHISPER_LANGUAGE: str = os.getenv("WHISPER_LANGUAGE", "en")
     DEFAULT_LLM_TEMPERATURE: float = float(os.getenv("DEFAULT_LLM_TEMPERATURE", "0.6"))
+    ACTIVE_LLM_PROVIDER: str = os.getenv("ACTIVE_LLM_PROVIDER", "ollama")
+    OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    ANTHROPIC_API_KEY: str = os.getenv("ANTHROPIC_API_KEY", "")
     
     # Latency & Concurrency Safeguards
     # Fast mode delivers instant (<1ms) grounded synthesis during meetings so Ollama never pegs CPU or lags
@@ -45,7 +50,14 @@ class Settings:
     MIN_OCR_CHARS_SIGNIFICANT: int = 15
     MAX_SESSION_FRAMES_IN_PPT: int = 15
     
+    # Security & Authentication
+    GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
+    SESSION_SECRET: str = os.getenv("SESSION_SECRET", "")
+    ALLOWED_ORIGINS: str = os.getenv("ALLOWED_ORIGINS", "")
+    RATE_LIMIT_ENABLED: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in ("true", "1")
+    
     # Database
     DB_PATH: Path = DATA_DIR / "learnlens.db"
 
 settings = Settings()
+

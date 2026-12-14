@@ -11,8 +11,10 @@ async function checkStatus() {
   try {
     const res = await fetch('http://localhost:8000/api/system/status');
     if (res.ok) {
+      const info = await res.json();
       serverStatus.style.background = '#22c55e';
-      statusText.innerText = 'Online';
+      const prov = (info.active_provider || 'ollama').toUpperCase();
+      statusText.innerText = `Online (${prov})`;
       loadLatestSession();
     } else {
       serverStatus.style.background = '#f59e0b';
@@ -63,19 +65,19 @@ async function sendMessage() {
     if (!currentSessionId) await loadLatestSession();
     const sid = currentSessionId || 'demo_cybersecurity_module_2';
 
-    const res = await fetch(`http://localhost:8000/api/sessions/${sid}/chat`, {
+    const res = await fetch(`http://localhost:8000/api/sessions/${sid}/agent/execute`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        session_id: sid,
-        message: text,
-        mode: 'simple'
+        query: text,
+        mode: 'simple',
+        source: 'text'
       })
     });
 
     if (res.ok) {
       const data = await res.json();
-      thinkingDiv.innerText = data.text;
+      thinkingDiv.innerText = data.response || data.text || 'Done.';
     } else {
       thinkingDiv.innerText = 'Could not get response from local LearnLens engine.';
     }

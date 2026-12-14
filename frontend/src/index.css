@@ -186,3 +186,67 @@
   background: rgba(203, 213, 225, 0.4);
   box-shadow: 0 0 10px rgba(226, 232, 240, 0.2);
 }
+
+/* LearnLens AI Command Center Visual Tokens & GPU Animations */
+.techno-grid-bg {
+  background-color: #060B19;
+  background-image:
+    radial-gradient(ellipse 65% 45% at 15% 0%, rgba(14, 165, 233, 0.14) 0%, transparent 65%),
+    radial-gradient(ellipse 55% 45% at 85% 15%, rgba(139, 92, 246, 0.13) 0%, transparent 65%),
+    radial-gradient(ellipse 70% 40% at 50% 100%, rgba(20, 184, 166, 0.1) 0%, transparent 60%),
+    linear-gradient(180deg, #060B19 0%, #0A1328 50%, #070D1D 100%);
+  background-attachment: fixed;
+}
+
+.ll-cmd-panel {
+  background: linear-gradient(180deg, rgba(13, 23, 48, 0.84) 0%, rgba(9, 16, 35, 0.9) 100%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(56, 189, 248, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 12px 30px -10px rgba(2, 6, 23, 0.75);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.22s ease;
+}
+
+.ll-cmd-panel:hover {
+  border-color: rgba(56, 189, 248, 0.34);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 0 24px rgba(56, 189, 248, 0.12);
+}
+
+@keyframes llOrbFloat {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-4px); }
+}
+@keyframes llOrbBreathe {
+  0%, 100% { transform: scale(0.96); opacity: 0.75; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+@keyframes llOrbSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes llSpeakPulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.65; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+@keyframes llCyanGlow {
+  0%, 100% { box-shadow: 0 0 14px rgba(34, 211, 238, 0.32), inset 0 0 10px rgba(34, 211, 238, 0.12); }
+  50% { box-shadow: 0 0 24px rgba(34, 211, 238, 0.58), inset 0 0 16px rgba(34, 211, 238, 0.22); }
+}
+
+.ll-orb-float { animation: llOrbFloat 3.4s ease-in-out infinite; }
+.ll-orb-breathe { animation: llOrbBreathe 3s ease-in-out infinite; }
+.ll-orb-spin-ring { animation: llOrbSpin 2.2s linear infinite; }
+.ll-orb-spin-slow { animation: llOrbSpin 7s linear infinite; }
+.ll-orb-speak-ring { animation: llSpeakPulse 0.75s ease-in-out infinite; }
+.ll-region-active-glow { animation: llCyanGlow 2.4s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ll-orb-float,
+  .ll-orb-breathe,
+  .ll-orb-spin-ring,
+  .ll-orb-spin-slow,
+  .ll-orb-speak-ring,
+  .ll-region-active-glow {
+    animation: none !important;
+  }
+}

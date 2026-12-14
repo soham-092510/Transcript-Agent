@@ -60,7 +60,10 @@ class AITeacherService:
         session_id: str,
         user_message: str,
         mode: TeacherMode = TeacherMode.SIMPLE,
-        cross_session: bool = False
+        cross_session: bool = False,
+        current_timestamp_sec: Optional[float] = None,
+        active_frame_id: Optional[str] = None,
+        time_window_minutes: Optional[int] = None,
     ) -> ChatMessage:
         # 1. Fetch recent chat history to maintain conversational context
         chat_history = DatabaseManager.get_chat_messages(session_id)[-8:]
@@ -70,15 +73,19 @@ class AITeacherService:
             session_id=session_id,
             query=user_message,
             top_k=4,
-            cross_session=cross_session
+            cross_session=cross_session,
+            current_timestamp_sec=current_timestamp_sec,
+            active_frame_id=active_frame_id,
+            time_window_minutes=time_window_minutes,
         )
 
         formatted_context = rag_result.get("formatted_context", "")
+        has_session_evidence = bool(rag_result.get("has_session_evidence", False))
         evidence_items: List[EvidenceItem] = rag_result.get("evidence", [])
 
         # 3. Detect presentation / slide deck request
         is_slide_request = any(k in user_message.lower() for k in ["ppt", "presentation", "slide", "slides", "deck", "powerpoint"])
-        if is_slide_request:
+        if is_slide_request and "current slide" not in user_message.lower() and "this slide" not in user_message.lower():
             task_instruction = (
                 "The student is requesting high-impact PowerPoint / presentation slide deck content. "
                 "Structure your response as a professional, ready-to-present slide deck with Slide Numbers, "
@@ -87,20 +94,28 @@ class AITeacherService:
         else:
             task_instruction = MODE_PROMPTS.get(mode, MODE_PROMPTS[TeacherMode.SIMPLE])
 
+        provenance_rule = (
+            "Provenance Rule: Clearly distinguish what is directly observed in [Lecture Transcript] / [Observed Slides] "
+            "vs any helpful [Additional General Explanation]."
+            if has_session_evidence
+            else "Provenance Rule: No directly matching slide or transcript snippet was found in the active session for this specific query. State clearly that it comes from general subject knowledge rather than the current lecture capture."
+        )
+
         # 4. Build mode-specific prompt
         full_prompt = (
             f"Mode: {mode.value.upper()}\n"
-            f"Instruction: {task_instruction}\n\n"
+            f"Instruction: {task_instruction}\n"
+            f"{provenance_rule}\n\n"
         )
-        if formatted_context and formatted_context.strip():
+        if formatted_context and formatted_context.strip() and has_session_evidence:
             full_prompt += (
-                f"=== SESSION CONTEXT (Use if relevant; if question is general or outside this lesson, use your full knowledge base) ===\n"
+                f"=== SESSION CONTEXT (Use if relevant; cite timestamps cleanly) ===\n"
                 f"{formatted_context}\n"
-                f"===============================================================================================================\n\n"
+                f"==================================================================\n\n"
             )
         full_prompt += (
             f"Student Request: {user_message}\n\n"
-            "Formulate your response as LearnLens AI. Deliver an exceptional, comprehensive, beautifully formatted, and engaging response like ChatGPT."
+            "Formulate your response as LearnLens AI. Deliver an exceptional, comprehensive, beautifully formatted, and engaging response."
         )
 
         # 5. Generate teacher response via LLM provider (Ollama prioritized with 60s timeout, chat history included)

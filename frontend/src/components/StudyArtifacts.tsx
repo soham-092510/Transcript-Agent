@@ -1,43 +1,56 @@
 import React, { useState } from 'react';
-import { 
-  Presentation, 
-  FileText, 
-  Download, 
-  Sparkles, 
-  Layers, 
-  Check, 
-  Copy, 
+import {
+  Presentation,
+  FileText,
+  Download,
+  Sparkles,
   CheckCircle2,
-  ExternalLink,
   Loader2,
-  Zap
+  Zap,
+  Layers,
+  Network,
+  Calculator,
+  Eye,
+  RotateCw,
+  Crop,
 } from 'lucide-react';
-import { LearningSession } from '../types';
+import { LearningSession, PreviewSlideMeta, ValidationReport, FrameCapture, CaptureRegion } from '../types';
 import { api, getExportDownloadUrl } from '../services/api';
 
 interface StudyArtifactsProps {
   session: LearningSession;
-  onGeneratePPT: (style: string, count: number) => Promise<{ filename: string; download_url: string } | null>;
+  frames?: FrameCapture[];
+  captureRegions?: CaptureRegion[];
+  onGeneratePPT: (style: string, count: number) => Promise<{ filename: string; download_url: string; preview_slides?: PreviewSlideMeta[]; validation_report?: ValidationReport } | null>;
   onGeneratePDF: (type: 'teaching_report' | 'visual_pack') => Promise<{ filename: string; download_url: string } | null>;
 }
 
 const PPT_STYLES = [
-  { id: 'teaching', name: 'Teaching PPT', desc: 'Structured pedagogy, concepts, analogies, diagrams' },
-  { id: 'exam', name: 'Exam Revision PPT', desc: 'High-yield definitions, rule sets, common exam traps' },
-  { id: 'quick', name: 'Quick Summary PPT', desc: 'Concise 5-slide executive overview' },
-  { id: 'detailed', name: 'Detailed Course PPT', desc: 'In-depth 12-15 slide comprehensive deck' },
-  { id: 'visual', name: 'Visual / Diagram PPT', desc: 'Heavy visual focus on captured lecture screenshots' },
+  { id: 'teaching', name: 'NotebookLM Visual Deck', desc: 'Left unique slide/diagram + right reframed spoken explanation + validation' },
+  { id: 'exam', name: 'Exam Revision PPT', desc: 'High-yield definitions, rule contrasts, and recall prompts' },
+  { id: 'quick', name: 'Quick Executive PPT', desc: 'Crisp 5-slide key takeaway deck' },
+  { id: 'detailed', name: 'Comprehensive Course PPT', desc: 'Multi-template 12-slide structured curriculum deck' },
 ];
 
 export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
   session,
+  frames = [],
+  captureRegions = [],
   onGeneratePPT,
   onGeneratePDF,
 }) => {
+  const regionFrameCount = frames.filter(f => Boolean(f.region_id) && f.category !== 'LOW_VALUE').length;
+  const cleanFrameCount = frames.filter(f => f.category !== 'LOW_VALUE').length;
+
   const [selectedPptStyle, setSelectedPptStyle] = useState('teaching');
   const [slideCount, setSlideCount] = useState(8);
+  const [customFocus, setCustomFocus] = useState('');
+
   const [isGeneratingPPT, setIsGeneratingPPT] = useState(false);
   const [lastPPTUrl, setLastPPTUrl] = useState<string | null>(null);
+  const [previewSlides, setPreviewSlides] = useState<PreviewSlideMeta[]>([]);
+  const [validationReport, setValidationReport] = useState<ValidationReport | null>(null);
+  const [activePreviewIdx, setActivePreviewIdx] = useState(0);
 
   const [isGeneratingPDFReport, setIsGeneratingPDFReport] = useState(false);
   const [lastPDFReportUrl, setLastPDFReportUrl] = useState<string | null>(null);
@@ -51,33 +64,30 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
   const [isGeneratingSlideOnlyPptx, setIsGeneratingSlideOnlyPptx] = useState(false);
   const [lastSlideOnlyPptxUrl, setLastSlideOnlyPptxUrl] = useState<string | null>(null);
 
-  const handleCreateSlideOnlyPdf = async () => {
-    setIsGeneratingSlideOnlyPdf(true);
-    try {
-      const res = await api.exportSlideOnlyPdf(session.id);
-      if (res && res.download_url) setLastSlideOnlyPdfUrl(getExportDownloadUrl(res.download_url));
-    } finally {
-      setIsGeneratingSlideOnlyPdf(false);
-    }
-  };
-
-  const handleCreateSlideOnlyPptx = async () => {
-    setIsGeneratingSlideOnlyPptx(true);
-    try {
-      const res = await api.exportSlideOnlyPptx(session.id);
-      if (res && res.download_url) setLastSlideOnlyPptxUrl(getExportDownloadUrl(res.download_url));
-    } finally {
-      setIsGeneratingSlideOnlyPptx(false);
-    }
-  };
+  const [studioLoading, setStudioLoading] = useState<string | null>(null);
+  const [flashcards, setFlashcards] = useState<any[]>([]);
+  const [flippedCards, setFlippedCards] = useState<Record<string, boolean>>({});
+  const [conceptMapData, setConceptMapData] = useState<any | null>(null);
+  const [formulaItems, setFormulaItems] = useState<any[]>([]);
 
   const handleCreatePPT = async () => {
     setIsGeneratingPPT(true);
     try {
-      const res = await onGeneratePPT(selectedPptStyle, slideCount);
-      if (res && res.download_url) {
-        setLastPPTUrl(getExportDownloadUrl(res.download_url));
+      const res = await api.generateStudioArtifact(session.id, {
+        artifact_type: 'ppt',
+        style: selectedPptStyle,
+        slide_count: slideCount,
+        custom_focus: customFocus.trim() || undefined,
+      });
+      if (res?.download_url) setLastPPTUrl(getExportDownloadUrl(res.download_url));
+      if (res?.preview_slides) {
+        setPreviewSlides(res.preview_slides);
+        setActivePreviewIdx(0);
       }
+      if (res?.validation_report) setValidationReport(res.validation_report);
+    } catch (_) {
+      const fallback = await onGeneratePPT(selectedPptStyle, slideCount);
+      if (fallback?.download_url) setLastPPTUrl(getExportDownloadUrl(fallback.download_url));
     } finally {
       setIsGeneratingPPT(false);
     }
@@ -88,7 +98,7 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
       setIsGeneratingPDFReport(true);
       try {
         const res = await onGeneratePDF('teaching_report');
-        if (res && res.download_url) setLastPDFReportUrl(getExportDownloadUrl(res.download_url));
+        if (res?.download_url) setLastPDFReportUrl(getExportDownloadUrl(res.download_url));
       } finally {
         setIsGeneratingPDFReport(false);
       }
@@ -96,238 +106,361 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
       setIsGeneratingVisualPack(true);
       try {
         const res = await onGeneratePDF('visual_pack');
-        if (res && res.download_url) setLastVisualPackUrl(getExportDownloadUrl(res.download_url));
+        if (res?.download_url) setLastVisualPackUrl(getExportDownloadUrl(res.download_url));
       } finally {
         setIsGeneratingVisualPack(false);
       }
     }
   };
 
+  const handleCreateSlideOnlyPdf = async () => {
+    setIsGeneratingSlideOnlyPdf(true);
+    try {
+      const res = await api.exportSlideOnlyPdf(session.id);
+      if (res?.download_url) setLastSlideOnlyPdfUrl(getExportDownloadUrl(res.download_url));
+    } finally {
+      setIsGeneratingSlideOnlyPdf(false);
+    }
+  };
+
+  const handleCreateSlideOnlyPptx = async () => {
+    setIsGeneratingSlideOnlyPptx(true);
+    try {
+      const res = await api.exportSlideOnlyPptx(session.id);
+      if (res?.download_url) setLastSlideOnlyPptxUrl(getExportDownloadUrl(res.download_url));
+    } finally {
+      setIsGeneratingSlideOnlyPptx(false);
+    }
+  };
+
+  const handleGenerateExtraArtifact = async (type: 'flashcards' | 'concept_map' | 'formula_sheet') => {
+    setStudioLoading(type);
+    try {
+      const res = await api.generateStudioArtifact(session.id, { artifact_type: type });
+      if (type === 'flashcards' && res?.cards) setFlashcards(res.cards);
+      if (type === 'concept_map') setConceptMapData(res);
+      if (type === 'formula_sheet' && res?.formulas) setFormulaItems(res.formulas);
+    } finally {
+      setStudioLoading(null);
+    }
+  };
+
+  const currentPreview = previewSlides[activePreviewIdx];
+
   return (
-    <div className="flex-1 overflow-y-auto bg-slate-50 p-8 space-y-8">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900 tracking-tight flex items-center gap-2">
-          <Presentation className="w-5 h-5 text-brand-600" />
-          Study Artifacts & Presentation Generator
-        </h2>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Generate structured PowerPoint presentations and professional PDF study packs directly from captured session intelligence.
-        </p>
+    <div className="flex-1 overflow-y-auto bg-transparent p-6 lg:p-8 space-y-7 text-slate-200">
+      {/* Command Header */}
+      <div className="ll-cmd-panel p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
+            <Presentation className="w-5 h-5 text-cyan-400" />
+            NotebookLM-Style Learning Artifact Studio
+          </h2>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Synthesizes region-cropped lecture slides, original concept diagrams, and transcript insights into Canva-clean PPTX decks, flashcards, concept maps & formula sheets.
+          </p>
+        </div>
       </div>
 
-      {/* Artifacts Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Card 1: PowerPoint Generation */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-5">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-500 flex items-center justify-center text-white shadow-sm">
-              <Presentation className="w-5 h-5" />
+      {/* Main Studio Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left: NotebookLM Presentation Planner & QA (7 cols) */}
+        <div className="lg:col-span-7 ll-cmd-panel p-6 rounded-2xl space-y-5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-orange-500 to-amber-600 flex items-center justify-center text-white shadow-md">
+                <Presentation className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-white text-base">AI Presentation Studio (.PPTX)</h3>
+                <p className="text-xs text-slate-400">9 templates • Zero duplicate images • Auto layout QA</p>
+              </div>
             </div>
-            <div>
-              <h3 className="font-bold text-slate-900 text-base">PowerPoint Presentation (PPT)</h3>
-              <p className="text-xs text-slate-500">Never raw transcript dumps. Generates clean, designed slides with visuals.</p>
-            </div>
+            {validationReport && (
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                  validationReport.passed
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                    : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                }`}
+              >
+                QA: {validationReport.overflow_warnings} overflows • {validationReport.unique_images_used} unique visuals
+              </span>
+            )}
           </div>
 
-          {/* Style Selector */}
-          <div className="space-y-2">
-            <label className="text-xs font-semibold text-slate-700">Choose Presentation Style:</label>
-            <div className="grid grid-cols-1 gap-2">
-              {PPT_STYLES.map((st) => (
-                <div
-                  key={st.id}
-                  onClick={() => setSelectedPptStyle(st.id)}
-                  className={`p-3 rounded-xl border cursor-pointer transition-all ${
-                    selectedPptStyle === st.id
-                      ? 'bg-brand-50 border-brand-500 text-slate-900 shadow-sm'
-                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-xs text-slate-900">{st.name}</span>
-                    {selectedPptStyle === st.id && <CheckCircle2 className="w-3.5 h-3.5 text-brand-600" />}
-                  </div>
-                  <p className="text-[11px] text-slate-500 mt-0.5">{st.desc}</p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {PPT_STYLES.map((st) => (
+              <div
+                key={st.id}
+                onClick={() => setSelectedPptStyle(st.id)}
+                className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                  selectedPptStyle === st.id
+                    ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-[0_0_16px_rgba(34,211,238,0.2)]'
+                    : 'bg-slate-900/65 border-slate-800 text-slate-300 hover:border-cyan-500/40'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-xs text-white">{st.name}</span>
+                  {selectedPptStyle === st.id && <CheckCircle2 className="w-3.5 h-3.5 text-cyan-400" />}
                 </div>
-              ))}
+                <p className="text-[11px] text-slate-400 mt-0.5">{st.desc}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div>
+              <div className="flex justify-between text-xs text-slate-300 mb-1">
+                <span>Target Slide Count</span>
+                <span className="font-mono font-bold text-cyan-300">{slideCount} Slides</span>
+              </div>
+              <input
+                type="range"
+                min={4}
+                max={16}
+                value={slideCount}
+                onChange={(e) => setSlideCount(parseInt(e.target.value))}
+                className="w-full accent-cyan-400"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-300 block mb-1">Optional Focus Topic</label>
+              <input
+                type="text"
+                value={customFocus}
+                onChange={(e) => setCustomFocus(e.target.value)}
+                placeholder="e.g. Exam focus on Neural Architectures"
+                className="w-full rounded-xl bg-slate-950/80 border border-slate-700/80 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+              />
             </div>
           </div>
 
-          {/* Slide Count Range */}
-          <div className="space-y-2 pt-2">
-            <div className="flex justify-between text-xs text-slate-700">
-              <span>Target Slide Count</span>
-              <span className="font-mono font-bold text-brand-600">{slideCount} Slides</span>
-            </div>
-            <input
-              type="range"
-              min={5}
-              max={15}
-              value={slideCount}
-              onChange={(e) => setSlideCount(parseInt(e.target.value))}
-              className="w-full accent-brand-500"
-            />
+          {/* Highlighted Region PPT Filter Status */}
+          <div
+            className={`px-3 py-2.5 rounded-xl border text-[11px] font-medium flex items-center gap-2 ${
+              regionFrameCount > 0 || captureRegions.length > 0
+                ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                : 'bg-slate-900/75 border-slate-700/80 text-slate-300'
+            }`}
+          >
+            <Crop className="w-4 h-4 shrink-0 text-cyan-400" />
+            <span>
+              {regionFrameCount > 0
+                ? `PPT Region Filter Active: Using ONLY ${regionFrameCount} clean captures from your highlighted slide region(s) — excluding chats, webcams & background windows.`
+                : captureRegions.length > 0
+                ? `Highlighted Slide Region Configured (${captureRegions.length} box): Upcoming screen changes inside your box will feed clean slides into your PPT.`
+                : `Clean Visual Filter Active (${cleanFrameCount} filtered slide captures). Tip: Use "Highlight Slide Region" in Live Observation to crop strictly to your slides.`}
+            </span>
           </div>
 
-          {/* Action Buttons */}
-          <div className="pt-2 flex items-center gap-3">
+          <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={handleCreatePPT}
               disabled={isGeneratingPPT}
-              className="flex-1 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-2 shadow-sm transition-all"
+              className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:brightness-110 disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(34,211,238,0.3)] cursor-pointer"
             >
               {isGeneratingPPT ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Synthesizing Presentation...
+                  <Loader2 className="w-4 h-4 animate-spin" /> Planning & Rendering NotebookLM Deck...
                 </>
               ) : (
                 <>
-                  <Sparkles className="w-4 h-4" />
-                  Generate Presentation (.PPTX)
+                  <Sparkles className="w-4 h-4" /> Build Presentation & Preview
                 </>
               )}
             </button>
-
             {lastPPTUrl && (
               <a
                 href={lastPPTUrl}
                 download
-                className="px-4 py-2.5 rounded-xl bg-brand-50 hover:bg-brand-100 text-brand-700 font-semibold text-xs flex items-center gap-1.5 border border-brand-200 transition-all"
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md"
               >
-                <Download className="w-4 h-4" />
-                Download
+                <Download className="w-4 h-4" /> Download .PPTX
               </a>
             )}
           </div>
+
+          {/* Live Slide Deck Previewer */}
+          {previewSlides.length > 0 && currentPreview && (
+            <div className="border-t border-cyan-500/20 pt-4 space-y-3">
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <Eye className="w-4 h-4 text-cyan-400" />
+                  Live Deck Preview ({activePreviewIdx + 1} / {previewSlides.length})
+                </span>
+                <div className="flex gap-1.5 flex-wrap">
+                  {previewSlides.map((ps, idx) => (
+                    <button
+                      key={ps.slide_number}
+                      type="button"
+                      onClick={() => setActivePreviewIdx(idx)}
+                      className={`w-6 h-6 rounded-md text-[11px] font-bold cursor-pointer ${
+                        idx === activePreviewIdx
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'bg-slate-900 text-slate-300 border border-slate-700 hover:border-cyan-400'
+                      }`}
+                    >
+                      {ps.slide_number}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-xl bg-slate-950/80 border border-cyan-500/25 space-y-2">
+                <div className="flex items-center justify-between text-[10px]">
+                  <span className="font-bold text-teal-400 uppercase">
+                    {currentPreview.kicker} • {currentPreview.layout}
+                  </span>
+                  <span className="font-mono text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-400/30">
+                    {currentPreview.evidence_timestamp}
+                  </span>
+                </div>
+                <h4 className="text-sm font-bold text-white">{currentPreview.title}</h4>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
+                  {currentPreview.image_url && (
+                    <div className="sm:col-span-5 bg-slate-900 rounded-lg border border-slate-800 p-1.5 flex items-center justify-center">
+                      <img
+                        src={getExportDownloadUrl(currentPreview.image_url)}
+                        alt={currentPreview.title}
+                        className="rounded max-h-36 object-contain"
+                      />
+                    </div>
+                  )}
+                  <ul className={`${currentPreview.image_url ? 'sm:col-span-7' : 'sm:col-span-12'} space-y-1.5 text-xs text-slate-300`}>
+                    {currentPreview.bullets.map((b, i) => (
+                      <li key={i} className="flex items-start gap-1.5">
+                        <span className="text-cyan-400 font-bold">•</span>
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Card 2: PDF Study Packs */}
-        <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-6 flex flex-col justify-between">
-          <div className="space-y-5">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-teal-500 to-blue-600 flex items-center justify-center text-white shadow-sm">
-                <FileText className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="font-bold text-slate-900 text-base">PDF Study Reports & Packs</h3>
-                <p className="text-xs text-slate-500">Publication-grade documents formatted with ReportLab.</p>
-              </div>
+        {/* Right: Interactive Knowledge Artifacts & PDFs (5 cols) */}
+        <div className="lg:col-span-5 space-y-5">
+          <div className="ll-cmd-panel p-5 rounded-2xl space-y-3">
+            <h3 className="font-bold text-white text-sm flex items-center gap-2">
+              <Layers className="w-4 h-4 text-teal-400" />
+              Interactive Knowledge Artifacts
+            </h3>
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleGenerateExtraArtifact('flashcards')}
+                disabled={studioLoading !== null}
+                className="p-3 rounded-xl bg-gradient-to-br from-violet-600/30 to-purple-900/50 hover:brightness-110 border border-violet-400/40 text-xs font-bold text-white flex flex-col items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCw className={`w-4 h-4 text-violet-300 ${studioLoading === 'flashcards' ? 'animate-spin' : ''}`} />
+                Flashcards
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGenerateExtraArtifact('concept_map')}
+                disabled={studioLoading !== null}
+                className="p-3 rounded-xl bg-gradient-to-br from-emerald-600/30 to-teal-900/50 hover:brightness-110 border border-emerald-400/40 text-xs font-bold text-white flex flex-col items-center gap-1.5 cursor-pointer"
+              >
+                <Network className="w-4 h-4 text-emerald-300" />
+                Concept Map
+              </button>
+              <button
+                type="button"
+                onClick={() => handleGenerateExtraArtifact('formula_sheet')}
+                disabled={studioLoading !== null}
+                className="p-3 rounded-xl bg-gradient-to-br from-amber-600/30 to-orange-900/50 hover:brightness-110 border border-amber-400/40 text-xs font-bold text-white flex flex-col items-center gap-1.5 cursor-pointer"
+              >
+                <Calculator className="w-4 h-4 text-amber-300" />
+                Formulas
+              </button>
             </div>
+          </div>
 
-            {/* Sub-item: AI Teaching Report */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="font-semibold text-xs text-slate-900">PDF B: AI Teaching Report</h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Complete lecture notes, grounded concepts table, step-by-step mechanisms, exam highlights, and practice questions.
-                  </p>
-                </div>
+          <div className="ll-cmd-panel p-5 rounded-2xl space-y-3.5">
+            <h3 className="font-bold text-white text-sm flex items-center gap-2">
+              <FileText className="w-4 h-4 text-cyan-400" />
+              PDF Study Packs & 16:9 Slide Decks
+            </h3>
+
+            <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-white">AI Teaching Report PDF</p>
+                <p className="text-[10px] text-slate-400">Notes, definitions, exam takeaways & self-checks</p>
               </div>
-              <div className="pt-2 flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   onClick={() => handleCreatePDF('teaching_report')}
                   disabled={isGeneratingPDFReport}
-                  className="py-1.5 px-3 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 font-semibold text-xs flex items-center gap-1.5 transition-colors"
+                  className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white text-[11px] font-bold cursor-pointer"
                 >
-                  {isGeneratingPDFReport ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  Generate Teaching PDF
+                  {isGeneratingPDFReport ? '...' : 'Generate'}
                 </button>
                 {lastPDFReportUrl && (
-                  <a
-                    href={lastPDFReportUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="py-1.5 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs flex items-center gap-1 border border-slate-200 shadow-sm"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download Report
+                  <a href={lastPDFReportUrl} target="_blank" rel="noreferrer" className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-cyan-300">
+                    <Download className="w-3.5 h-3.5" />
                   </a>
                 )}
               </div>
             </div>
 
-            {/* Sub-item: Visual Study Pack */}
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="font-semibold text-xs text-slate-900">PDF A: Visual Study Pack</h4>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Curated visual deck of all verified lecture slides, architecture diagrams, timestamps, and extracted OCR text.
-                  </p>
-                </div>
+            <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-bold text-white">Visual Study Pack PDF</p>
+                <p className="text-[10px] text-slate-400">Captured slide screenshots, OCR & timestamps</p>
               </div>
-              <div className="pt-2 flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <button
+                  type="button"
                   onClick={() => handleCreatePDF('visual_pack')}
                   disabled={isGeneratingVisualPack}
-                  className="py-1.5 px-3 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-semibold text-xs flex items-center gap-1.5 transition-colors"
+                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
                 >
-                  {isGeneratingVisualPack ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                  Generate Visual Pack PDF
+                  {isGeneratingVisualPack ? '...' : 'Generate'}
                 </button>
                 {lastVisualPackUrl && (
-                  <a
-                    href={lastVisualPackUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="py-1.5 px-3 rounded-lg bg-white hover:bg-slate-100 text-slate-700 font-semibold text-xs flex items-center gap-1 border border-slate-200 shadow-sm"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download Pack
+                  <a href={lastVisualPackUrl} target="_blank" rel="noreferrer" className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-cyan-300">
+                    <Download className="w-3.5 h-3.5" />
                   </a>
                 )}
               </div>
             </div>
 
-            {/* Sub-item: Pure 16:9 Video-Size Only Slide Deck */}
-            <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200 space-y-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <Zap className="w-3.5 h-3.5 text-amber-600 fill-current" />
-                    <h4 className="font-bold text-xs text-amber-950">16:9 Video-Size Slide Deck (PDF & PPTX)</h4>
-                  </div>
-                  <p className="text-[11px] text-slate-600 mt-0.5">
-                    Full-bleed slide deck capturing <b>only genuine video slide changes</b> matching exact 16:9 widescreen video resolution with zero margins or borders.
-                  </p>
-                </div>
+            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                Pure 16:9 Full-Bleed Clean Slides
               </div>
-              <div className="pt-2 flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap gap-2">
                 <button
+                  type="button"
                   onClick={handleCreateSlideOnlyPdf}
                   disabled={isGeneratingSlideOnlyPdf}
-                  className="py-1.5 px-3 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:bg-slate-800 cursor-pointer"
                 >
-                  {isGeneratingSlideOnlyPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> : <FileText className="w-3.5 h-3.5 text-amber-600" />}
-                  Generate Video-Size PDF
+                  {isGeneratingSlideOnlyPdf ? 'Building...' : '16:9 Slide PDF'}
                 </button>
                 {lastSlideOnlyPdfUrl && (
-                  <a
-                    href={lastSlideOnlyPdfUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="py-1.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download 16:9 PDF
+                  <a href={lastSlideOnlyPdfUrl} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold">
+                    Download PDF
                   </a>
                 )}
-
                 <button
+                  type="button"
                   onClick={handleCreateSlideOnlyPptx}
                   disabled={isGeneratingSlideOnlyPptx}
-                  className="py-1.5 px-3 rounded-lg bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:bg-slate-800 cursor-pointer"
                 >
-                  {isGeneratingSlideOnlyPptx ? <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" /> : <Presentation className="w-3.5 h-3.5 text-amber-600" />}
-                  Generate Video-Size PPTX
+                  {isGeneratingSlideOnlyPptx ? 'Building...' : '16:9 Slide PPTX'}
                 </button>
                 {lastSlideOnlyPptxUrl && (
-                  <a
-                    href={lastSlideOnlyPptxUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="py-1.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1 shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download 16:9 PPTX
+                  <a href={lastSlideOnlyPptxUrl} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold">
+                    Download PPTX
                   </a>
                 )}
               </div>
@@ -335,6 +468,84 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Rendered Flashcards Deck */}
+      {flashcards.length > 0 && (
+        <div className="ll-cmd-panel p-6 rounded-2xl space-y-4">
+          <h3 className="font-bold text-white text-sm">Active Recall Flashcards (Click any card to flip)</h3>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {flashcards.map((fc) => {
+              const isFlipped = !!flippedCards[fc.id];
+              return (
+                <div
+                  key={fc.id}
+                  onClick={() => setFlippedCards(prev => ({ ...prev, [fc.id]: !prev[fc.id] }))}
+                  className={`p-4 rounded-xl border cursor-pointer min-h-[120px] flex flex-col justify-between transition-all ${
+                    isFlipped
+                      ? 'bg-teal-500/15 border-teal-400/50'
+                      : 'bg-slate-900/75 border-slate-800 hover:border-cyan-400/50'
+                  }`}
+                >
+                  <div className="flex justify-between text-[10px] font-bold text-slate-400">
+                    <span>{isFlipped ? 'ANSWER' : 'QUESTION'}</span>
+                    <span className="font-mono text-cyan-300">{fc.timestamp}</span>
+                  </div>
+                  <p className="text-xs font-semibold text-white py-2">
+                    {isFlipped ? fc.back : fc.front}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Concept Map Preview */}
+      {conceptMapData && (
+        <div className="ll-cmd-panel p-6 rounded-2xl space-y-4">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="font-bold text-white text-sm">
+              Session Concept Graph ({conceptMapData.graph?.nodes?.length || 0} Nodes)
+            </h3>
+            {conceptMapData.download_url && (
+              <a
+                href={getExportDownloadUrl(conceptMapData.download_url)}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1 rounded-lg bg-cyan-500 text-slate-950 text-xs font-bold flex items-center gap-1"
+              >
+                <Download className="w-3.5 h-3.5" /> Open High-Res Diagram
+              </a>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {(conceptMapData.graph?.edges || []).map((e: any, i: number) => (
+              <div key={i} className="px-3 py-1.5 rounded-lg bg-slate-900/80 border border-slate-800 text-xs flex items-center gap-2">
+                <span className="font-bold text-cyan-300">{e.source}</span>
+                <span className="text-[10px] font-mono text-slate-400">—[{e.relation}]→</span>
+                <span className="font-bold text-teal-300">{e.target}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Formula Sheet */}
+      {formulaItems.length > 0 && (
+        <div className="ll-cmd-panel p-6 rounded-2xl space-y-3">
+          <h3 className="font-bold text-white text-sm">Captured Formulas & Key Equations</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {formulaItems.map((item, idx) => (
+              <div key={idx} className="p-3 rounded-xl bg-slate-950 border border-cyan-500/25 text-slate-100 font-mono text-xs space-y-1">
+                <div className="text-[10px] text-cyan-400">
+                  [{item.timestamp}] {item.note}
+                </div>
+                <div className="font-bold">{item.expression}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

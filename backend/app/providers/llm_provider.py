@@ -28,7 +28,8 @@ class LocalOllamaLLMProvider(LLMProvider):
                 write=effective_timeout,
                 pool=settings.OLLAMA_CONNECT_TIMEOUT_SEC
             )
-            self._client = httpx.AsyncClient(timeout=timeout, limits=limits)
+            is_local = "localhost" in self.base_url or "127.0.0.1" in self.base_url
+            self._client = httpx.AsyncClient(timeout=timeout, limits=limits, trust_env=not is_local)
         return self._client
 
     async def is_available(self, force_refresh: bool = False) -> bool:
@@ -91,7 +92,47 @@ class LocalOllamaLLMProvider(LLMProvider):
             else:
                 system_prompt = grounding_note
 
-        # 1. First priority: Local Ollama (if available and responding)
+        # Single Active Provider Enforcement: check provider_configurations
+        try:
+            from backend.app.db.database import DatabaseManager
+            from backend.app.providers.provider_manager import provider_manager, ProviderConnectionError
+
+            active_cfg = DatabaseManager.get_active_provider_config()
+            active_name = active_cfg["provider_name"] if active_cfg else "ollama"
+            allow_fallback = bool(active_cfg.get("allow_ollama_fallback", 0)) if active_cfg else True
+
+            if active_name in ("openai", "gemini", "claude"):
+                try:
+                    ext_resp = await provider_manager.call_active_external_provider(
+                        provider_name=active_name,
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        chat_history=kwargs.get("chat_history"),
+                        temperature=kwargs.get("temperature", settings.DEFAULT_LLM_TEMPERATURE),
+                        timeout=kwargs.get("timeout", 35.0),
+                        json_mode=bool(kwargs.get("json_mode", False)),
+                        image_path=kwargs.get("image_path"),
+                    )
+                    if ext_resp:
+                        return ext_resp
+                except ProviderConnectionError as pce:
+                    if kwargs.get("strict_provider"):
+                        raise
+                    if not allow_fallback:
+                        logger.warning(f"Active provider '{active_name}' error (fallback disabled): {pce}")
+                        return (
+                            f"### ⚠️ Active AI Provider Unavailable (`{active_name.upper()}`)\n\n"
+                            f"{pce}\n\n"
+                            "Open **AI Intelligence Engine** in Settings to verify your API key, switch to **Ollama**, "
+                            "or enable *Allow fallback to Local Ollama / Grounded Mode*."
+                        )
+                    logger.warning(f"Active provider '{active_name}' failed ({pce}); user enabled fallback -> trying Ollama.")
+        except Exception as cfg_err:
+            if kwargs.get("strict_provider"):
+                raise
+            logger.debug(f"Provider config check note: {cfg_err}")
+
+        # 1. First priority (when active provider is 'ollama' or fallback permitted): Local Ollama
         if await self.is_available():
             try:
                 target_model = self._resolve_target_model(kwargs.get("model"))

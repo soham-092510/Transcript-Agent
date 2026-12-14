@@ -209,13 +209,17 @@ class QuizPreparationService:
 
         system_prompt = (
             "You are an expert exam question creator. Generate 3 high-yield multiple-choice practice quiz questions "
-            "grounded strictly in what is being taught in this ongoing lecture. "
+            "testing domain knowledge of the subject matter taught in this lecture. "
+            "NEVER generate meta-questions about 'lecture progress', 'extracted sub-concepts', or 'what the transcript indicates'. "
+            "If the transcript has just started, generate conceptual questions on the foundational principles of the Lecture Title topic itself. "
             "Return only valid JSON in the exact schema specified."
         )
-        prompt = f"""Generate 3 multiple-choice practice questions testing the student on what was taught in this ongoing lecture.
+        prompt = f"""Generate 3 multiple-choice domain-knowledge practice questions about the subject matter of this lecture.
 Lecture Title / Topic: {topic}
 Concepts taught: {concepts_summary}
 Recent lecture transcript: {transcript_summary}
+
+Important: Every question must test technical/subject knowledge of '{topic}' (never ask meta-questions about lecture progress or transcript length).
 
 Format your response as a strict JSON list with no markdown surrounding it, like this:
 [
@@ -228,6 +232,14 @@ Format your response as a strict JSON list with no markdown surrounding it, like
   }}
 ]
 """
+        meta_junk_phrases = (
+            "focus of this lecture",
+            "have been extracted",
+            "lecture's progress",
+            "lecture progress",
+            "lecture just started",
+            "provided transcript indicate",
+        )
         try:
             raw_response = await llm_provider.generate_response(
                 prompt,
@@ -241,6 +253,10 @@ Format your response as a strict JSON list with no markdown surrounding it, like
                 questions = []
                 for item in parsed:
                     if isinstance(item, dict) and "question" in item and "options" in item and len(item["options"]) >= 2:
+                        q_text_low = item["question"].lower()
+                        c_text_low = str(item.get("concept_tested", "")).lower()
+                        if any(p in q_text_low or p in c_text_low for p in meta_junk_phrases):
+                            continue
                         q = QuizQuestion(
                             session_id=session_id,
                             question=item["question"],
@@ -250,6 +266,8 @@ Format your response as a strict JSON list with no markdown surrounding it, like
                             relevant_timestamp=segments[-1].timestamp_formatted if segments else "Lesson Review",
                             explanation=item.get("explanation", f"Based on the lecture discussion on {topic}.")
                         )
+                        if cls.is_contaminated_quiz(session_id, [q]):
+                            continue
                         DatabaseManager.add_quiz_question(q)
                         questions.append(q)
                 if len(questions) >= 1:
@@ -444,12 +462,8 @@ Format your response as a strict JSON list with no markdown surrounding it:
 
     @classmethod
     def submit_practice_answer(cls, question_id: str, selected_option_index: int) -> Dict[str, Any]:
-        conn = DatabaseManager.get_session
-        # Update question user answer in DB
-        import sqlite3
-        from backend.app.core.config import settings
-        conn = sqlite3.connect(settings.DB_PATH)
-        conn.row_factory = sqlite3.Row
+        from backend.app.db.database import get_db_connection
+        conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM quiz_questions WHERE id = ?", (question_id,))
         row = cursor.fetchone()

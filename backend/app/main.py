@@ -41,15 +41,38 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable CORS for all environments, incognito sessions, and cross-origin file downloads
+from backend.app.core.security_middleware import SecurityHeadersMiddleware, RateLimiterMiddleware
+
+# 1. Security Headers Middleware (Content-Type-Options, Frame-Options, XSS)
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 2. Sliding-Window Rate Limiter Middleware (DDoS & Brute-force defense)
+app.add_middleware(RateLimiterMiddleware)
+
+# 3. Hardened CORS with strict origin validation
+trusted_origins = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+    "http://localhost:3000",
+]
+if getattr(settings, "ALLOWED_ORIGINS", ""):
+    for o in settings.ALLOWED_ORIGINS.split(","):
+        if o.strip() and o.strip() not in trusted_origins:
+            trusted_origins.append(o.strip())
+
+# Restrict cross-origin requests to trusted development hosts and production domains
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r".*",
+    allow_origins=trusted_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.onrender\.com|.*\.vercel\.app)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"],
+    expose_headers=["Content-Disposition", "Retry-After"],
 )
+
 
 # Register API and WebSocket routers
 app.include_router(api_router, prefix=settings.API_PREFIX)

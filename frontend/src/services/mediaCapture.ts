@@ -1,6 +1,8 @@
+import { CaptureRegion } from '../types';
+
 export interface CaptureCallbacks {
-  onFrameCaptured: (base64Image: string, timestampSec: number, force?: boolean) => void;
-  onTranscriptChunk?: (text: string, timestampSec: number, speaker?: string) => void;
+  onFrameCaptured: (base64Image: string, timestampSec: number, force?: boolean, regionId?: string) => void;
+  onTranscriptChunk?: (text: string, timestampSec: number, speaker?: string, sourceType?: string) => void;
   onInterimTranscript?: (text: string, timestampSec: number, speaker?: string) => void;
   onAudioChunk?: (base64Audio: string, timestampSec: number, speaker?: string) => void;
   onStopped: () => void;
@@ -8,6 +10,7 @@ export interface CaptureCallbacks {
 
 class BackgroundWorkerTimer {
   private worker: Worker | null = null;
+  private workerUrl: string | null = null;
 
   start(intervalMs: number, onTick: () => void): boolean {
     this.stop();
@@ -25,7 +28,8 @@ class BackgroundWorkerTimer {
         };
       `;
       const blob = new Blob([code], { type: 'application/javascript' });
-      this.worker = new Worker(URL.createObjectURL(blob));
+      this.workerUrl = URL.createObjectURL(blob);
+      this.worker = new Worker(this.workerUrl);
       this.worker.onmessage = (e) => {
         if (e.data === 'tick') {
           onTick();
@@ -47,6 +51,12 @@ class BackgroundWorkerTimer {
       } catch (_) {}
       this.worker = null;
     }
+    if (this.workerUrl) {
+      try {
+        URL.revokeObjectURL(this.workerUrl);
+      } catch (_) {}
+      this.workerUrl = null;
+    }
   }
 }
 
@@ -56,7 +66,7 @@ export class BrowserMediaCaptureManager {
   private videoElement: HTMLVideoElement | null = null;
   private canvasElement: HTMLCanvasElement | null = null;
   private diffCanvas: HTMLCanvasElement | null = null;
-  private prevThumbData: Uint8Array | null = null;
+  private prevRegionThumbMap: Map<string, Uint8Array> = new Map();
   private workerTimer: BackgroundWorkerTimer = new BackgroundWorkerTimer();
   private fallbackIntervalId: any = null;
   private startTime: number = 0;
@@ -70,20 +80,58 @@ export class BrowserMediaCaptureManager {
   private audioProcessor: ScriptProcessorNode | null = null;
   private audioSourceNode: MediaStreamAudioSourceNode | null = null;
   private micSourceNode: MediaStreamAudioSourceNode | null = null;
+  private mixerGain: GainNode | null = null;
   private silentGain: GainNode | null = null;
   private isCapturingFrame: boolean = false;
+  private captureRegions: CaptureRegion[] = [];
+  private monitoringPaused: boolean = false;
+  private sampleIntervalMs: number = 2200;
 
-  async startCapture(callbacks: CaptureCallbacks, options?: { enableMic?: boolean }) {
+  setCaptureRegions(regions: CaptureRegion[]) {
+    this.captureRegions = regions;
+    // Clear stale thumbnails for removed regions so newly adjusted bounds immediately evaluate
+    const activeIds = new Set(regions.map(r => r.id));
+    for (const k of Array.from(this.prevRegionThumbMap.keys())) {
+      if (k !== 'full' && !activeIds.has(k)) {
+        this.prevRegionThumbMap.delete(k);
+      }
+    }
+  }
+
+  getCaptureRegions(): CaptureRegion[] {
+    return this.captureRegions;
+  }
+
+  resetRegionHashes() {
+    this.prevRegionThumbMap.clear();
+  }
+
+  setMonitoringPaused(paused: boolean) {
+    this.monitoringPaused = paused;
+  }
+
+  isMonitoringPaused(): boolean {
+    return this.monitoringPaused;
+  }
+
+  async startCapture(
+    callbacks: CaptureCallbacks,
+    options?: { enableMic?: boolean; displaySurface?: 'browser' | 'window' | 'monitor'; sampleIntervalMs?: number }
+  ) {
     this.callbacks = callbacks;
     this.speechDenied = false;
+    this.monitoringPaused = false;
     this.startTime = Date.now();
-    this.prevThumbData = null;
+    this.prevRegionThumbMap.clear();
+    if (options?.sampleIntervalMs) {
+      this.sampleIntervalMs = Math.max(800, options.sampleIntervalMs);
+    }
 
     try {
-      // 1. Immediately launch native Chrome screen/tab picker with ZERO delays (direct response to user click)
+      const surface = options?.displaySurface || 'browser';
       const displayMediaOptions: DisplayMediaStreamOptions = {
         video: {
-          displaySurface: 'browser',
+          displaySurface: surface,
         },
         audio: {
           suppressLocalAudioPlayback: false,
@@ -92,7 +140,6 @@ export class BrowserMediaCaptureManager {
 
       this.mediaStream = await navigator.mediaDevices.getDisplayMedia(displayMediaOptions);
 
-      // Listen for user clicking "Stop sharing" bar in Chrome
       const videoTrack = this.mediaStream.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.onended = () => {
@@ -100,7 +147,6 @@ export class BrowserMediaCaptureManager {
         };
       }
 
-      // 2. Setup video and canvas for periodic frame extraction
       this.videoElement = document.createElement('video');
       this.videoElement.srcObject = this.mediaStream;
       this.videoElement.muted = true;
@@ -121,35 +167,35 @@ export class BrowserMediaCaptureManager {
       this.diffCanvas.width = 16;
       this.diffCanvas.height = 9;
 
-      // 3. Fast frame extraction (initial frame at 250ms, then sampling every 2.5s)
-      const workerStarted = this.workerTimer.start(2500, () => {
+      const workerStarted = this.workerTimer.start(this.sampleIntervalMs, () => {
         this.sampleCurrentFrame(false);
       });
 
       if (!workerStarted) {
         this.fallbackIntervalId = setInterval(() => {
           this.sampleCurrentFrame(false);
-        }, 2500);
+        }, this.sampleIntervalMs);
       }
 
       // First frame capture immediately once video is playing
       setTimeout(() => this.sampleCurrentFrame(true), 250);
 
-      // 4. Setup Audio Streaming (Captures tab lecture audio + mic)
+      // Setup proper AudioContext mixer (tab audio + background mic)
       this.setupAudioRecording();
 
-      // 5. Setup native client Speech Recognition with auto-restart
+      // Setup client Web Speech recognition (used only when mic is active/allowed, reconciled server-side)
       this.setupSpeechRecognition();
 
-      // 6. Asynchronously request mic in background (NEVER blocks the screen share picker from appearing!)
-      navigator.mediaDevices?.getUserMedia({ audio: true, video: false })
-        .then(mic => {
-          this.micStream = mic;
-          this.attachMicStream(mic);
-        })
-        .catch(err => {
-          console.info('Microphone background access note (tab audio will be used):', err.name);
-        });
+      if (options?.enableMic !== false) {
+        navigator.mediaDevices?.getUserMedia({ audio: true, video: false })
+          .then(mic => {
+            this.micStream = mic;
+            this.attachMicStream(mic);
+          })
+          .catch(err => {
+            console.info('Microphone background access note (tab audio will be used):', err.name);
+          });
+      }
 
       return true;
     } catch (err) {
@@ -160,14 +206,16 @@ export class BrowserMediaCaptureManager {
   }
 
   private attachMicStream(micStream: MediaStream) {
-    if (!this.audioContext || this.audioContext.state === 'closed') return;
+    if (!this.audioContext || this.audioContext.state === 'closed' || !this.mixerGain) return;
     try {
-      if (micStream.getAudioTracks().length > 0 && this.audioProcessor) {
-        this.micSourceNode = this.audioContext.createMediaStreamSource(micStream);
-        this.micSourceNode.connect(this.audioProcessor);
+      const micTracks = micStream.getAudioTracks();
+      if (micTracks.length > 0) {
+        const micOnlyStream = new MediaStream([micTracks[0]]);
+        this.micSourceNode = this.audioContext.createMediaStreamSource(micOnlyStream);
+        this.micSourceNode.connect(this.mixerGain);
       }
     } catch (e) {
-      console.warn('Could not attach mic stream to audio processor:', e);
+      console.warn('Could not attach mic stream to audio mixer:', e);
     }
   }
 
@@ -175,41 +223,72 @@ export class BrowserMediaCaptureManager {
     if (!this.videoElement || !this.canvasElement || !this.mediaStream || !this.callbacks) {
       return;
     }
+    if (this.monitoringPaused && !force) {
+      return;
+    }
     if (this.isCapturingFrame && !force) {
       return;
     }
+    const vw = this.videoElement.videoWidth || 1280;
+    const vh = this.videoElement.videoHeight || 720;
+    if (vw < 16 || vh < 16) return;
+
     this.isCapturingFrame = true;
     try {
-      // 1. Lightweight visual change detection using 16x9 downscaled canvas (0.05ms)
-      if (this.diffCanvas) {
-        const diffCtx = this.diffCanvas.getContext('2d');
-        if (diffCtx) {
-          diffCtx.drawImage(this.videoElement, 0, 0, 16, 9);
-          const imgData = diffCtx.getImageData(0, 0, 16, 9).data;
-          if (!force && this.prevThumbData) {
-            let diffSum = 0;
-            for (let i = 0; i < imgData.length; i += 4) {
-              diffSum += Math.abs(imgData[i] - this.prevThumbData[i]) +
-                         Math.abs(imgData[i+1] - this.prevThumbData[i+1]) +
-                         Math.abs(imgData[i+2] - this.prevThumbData[i+2]);
+      const activeRegions = this.captureRegions.filter(r => r.is_active && !r.is_paused);
+      const regionsToProcess = activeRegions.length > 0
+        ? activeRegions
+        : [{ id: 'full', label: 'Full Screen', x: 0, y: 0, width: 1, height: 1, capture_mode: 'tab' as const, is_active: true, is_paused: false }];
+
+      for (const region of regionsToProcess) {
+        const rx = Math.max(0, Math.min(0.95, region.x));
+        const ry = Math.max(0, Math.min(0.95, region.y));
+        const rw = Math.max(0.05, Math.min(1 - rx, region.width));
+        const rh = Math.max(0.05, Math.min(1 - ry, region.height));
+
+        const sx = Math.round(rx * vw);
+        const sy = Math.round(ry * vh);
+        const sw = Math.max(32, Math.round(rw * vw));
+        const sh = Math.max(32, Math.round(rh * vh));
+
+        // 1. Per-region visual change check on 16x9 downscaled crop (ONLY evaluates pixels inside this region!)
+        if (this.diffCanvas) {
+          const diffCtx = this.diffCanvas.getContext('2d');
+          if (diffCtx) {
+            diffCtx.drawImage(this.videoElement, sx, sy, sw, sh, 0, 0, 16, 9);
+            const imgData = diffCtx.getImageData(0, 0, 16, 9).data;
+            const prevData = this.prevRegionThumbMap.get(region.id);
+            if (!force && prevData) {
+              let diffSum = 0;
+              for (let i = 0; i < imgData.length; i += 4) {
+                diffSum += Math.abs(imgData[i] - prevData[i]) +
+                           Math.abs(imgData[i + 1] - prevData[i + 1]) +
+                           Math.abs(imgData[i + 2] - prevData[i + 2]);
+              }
+              const avgDiff = diffSum / (16 * 9 * 3);
+              if (avgDiff < 2.2) {
+                continue;
+              }
             }
-            const avgDiff = diffSum / (16 * 9 * 3);
-            // If the video frame hasn't visibly changed (stationary slide or paused), skip sending 80KB frame!
-            if (avgDiff < 2.5) {
-              return;
-            }
+            this.prevRegionThumbMap.set(region.id, new Uint8Array(imgData));
           }
-          this.prevThumbData = new Uint8Array(imgData);
         }
+
+        // 2. Crop and resize ONLY the selected region before transmission (rest of screen is never sent)
+        const targetW = Math.min(1120, Math.max(480, sw));
+        const targetH = Math.max(270, Math.round(targetW * (sh / sw)));
+        this.canvasElement.width = targetW;
+        this.canvasElement.height = targetH;
+
+        const ctx = this.canvasElement.getContext('2d');
+        if (!ctx) continue;
+
+        ctx.drawImage(this.videoElement, sx, sy, sw, sh, 0, 0, targetW, targetH);
+        const base64Data = this.canvasElement.toDataURL('image/jpeg', 0.80);
+        const timestampSec = (Date.now() - this.startTime) / 1000.0;
+        const passedRegionId = region.id === 'full' ? undefined : region.id;
+        this.callbacks.onFrameCaptured(base64Data, timestampSec, force, passedRegionId);
       }
-
-      const ctx = this.canvasElement.getContext('2d');
-      if (!ctx) return;
-
-      ctx.drawImage(this.videoElement, 0, 0, this.canvasElement.width, this.canvasElement.height);
-      const base64Data = this.canvasElement.toDataURL('image/jpeg', 0.75);
-      const timestampSec = (Date.now() - this.startTime) / 1000.0;
-      this.callbacks.onFrameCaptured(base64Data, timestampSec, force);
     } finally {
       this.isCapturingFrame = false;
     }
@@ -221,18 +300,11 @@ export class BrowserMediaCaptureManager {
 
   private setupAudioRecording() {
     try {
-      // Gather audio tracks from shared Chrome tab and any mic
-      const audioTracks: MediaStreamTrack[] = [];
-      if (this.mediaStream) {
-        this.mediaStream.getAudioTracks().forEach(t => audioTracks.push(t));
-      }
-      if (this.micStream) {
-        this.micStream.getAudioTracks().forEach(t => audioTracks.push(t));
-      }
+      const tabAudioTracks = this.mediaStream ? this.mediaStream.getAudioTracks() : [];
+      const micAudioTracks = this.micStream ? this.micStream.getAudioTracks() : [];
 
-      if (audioTracks.length === 0) {
-        console.info('No audio tracks attached to display media stream.');
-        return;
+      if (tabAudioTracks.length === 0 && micAudioTracks.length === 0) {
+        console.info('No audio tracks attached yet; waiting for microphone or tab audio.');
       }
 
       const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
@@ -241,34 +313,39 @@ export class BrowserMediaCaptureManager {
         return;
       }
 
-      // Initialize AudioContext at 16kHz (native Whisper sample rate)
+      // Native Whisper 16kHz PCM AudioContext with true multi-track GainNode mixer
       this.audioContext = new AudioContextClass({ sampleRate: 16000 });
       const actualSampleRate = this.audioContext.sampleRate || 16000;
 
-      const combinedStream = new MediaStream(audioTracks);
-      this.audioSourceNode = this.audioContext.createMediaStreamSource(combinedStream);
+      this.mixerGain = this.audioContext.createGain();
+      this.mixerGain.gain.value = 1.0;
 
-      // Buffer size 4096 gives ~250ms audio blocks at 16kHz
       const bufferSize = 4096;
       this.audioProcessor = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
 
-      // Silent gain node prevents audio loopback to speakers while keeping audio processor active
       this.silentGain = this.audioContext.createGain();
       this.silentGain.gain.value = 0.0;
 
-      this.audioSourceNode.connect(this.audioProcessor);
+      if (tabAudioTracks.length > 0) {
+        const tabOnlyStream = new MediaStream([tabAudioTracks[0]]);
+        this.audioSourceNode = this.audioContext.createMediaStreamSource(tabOnlyStream);
+        this.audioSourceNode.connect(this.mixerGain);
+      }
+      if (micAudioTracks.length > 0) {
+        this.attachMicStream(new MediaStream([micAudioTracks[0]]));
+      }
+
+      this.mixerGain.connect(this.audioProcessor);
       this.audioProcessor.connect(this.silentGain);
       this.silentGain.connect(this.audioContext.destination);
 
       let accumulatedSamples: number[] = [];
       let previousOverlap: number[] = [];
-      // 2.5s target new audio (40,000 samples at 16kHz) for optimal Whisper phonetic context.
-      // 0.35s sliding overlap handles boundary words cleanly without delay.
-      const targetNewSamples = Math.round(actualSampleRate * 2.5);
-      const overlapLength = Math.round(actualSampleRate * 0.35);
+      const targetNewSamples = Math.round(actualSampleRate * 3.0);
+      const overlapLength = Math.round(actualSampleRate * 0.85);
 
       this.audioProcessor.onaudioprocess = (e: AudioProcessingEvent) => {
-        if (!this.callbacks?.onAudioChunk) return;
+        if (!this.callbacks?.onAudioChunk || this.monitoringPaused) return;
 
         const inputChannel = e.inputBuffer.getChannelData(0);
         for (let i = 0; i < inputChannel.length; i++) {
@@ -279,23 +356,23 @@ export class BrowserMediaCaptureManager {
           const currentChunk = accumulatedSamples;
           accumulatedSamples = [];
 
-          // Prepend previous overlap so words at chunk boundaries are never split
           const fullBuffer = previousOverlap.concat(currentChunk);
           previousOverlap = currentChunk.slice(-overlapLength);
 
-          // Calculate RMS to discard silence and only process actual speech/sound
+          // RMS + Peak gate tuned to capture soft speakers & tab audio while filtering digital silence
           let sumSquares = 0;
+          let peak = 0;
           for (let i = 0; i < fullBuffer.length; i++) {
-            sumSquares += fullBuffer[i] * fullBuffer[i];
+            const v = fullBuffer[i];
+            sumSquares += v * v;
+            const av = Math.abs(v);
+            if (av > peak) peak = av;
           }
           const rms = Math.sqrt(sumSquares / fullBuffer.length);
 
-          // If client Web Speech API is already transcribing voice, avoid sending redundant audio to server
-          const webSpeechIsActive = (Date.now() - this.lastWebSpeechTime) < 2500;
-
-          if (rms > 0.004 && !webSpeechIsActive) {
+          if (rms > 0.0007 && peak > 0.0035) {
             const timestampSec = (Date.now() - this.startTime) / 1000.0;
-            const wavBase64 = this.encodeWAVBase64(fullBuffer, actualSampleRate);
+            const wavBase64 = this.encodeWAVBase64(fullBuffer, actualSampleRate, peak);
             if (wavBase64 && this.callbacks?.onAudioChunk) {
               this.callbacks.onAudioChunk(wavBase64, timestampSec, 'Instructor');
             }
@@ -307,10 +384,13 @@ export class BrowserMediaCaptureManager {
     }
   }
 
-  private encodeWAVBase64(samples: number[], sampleRate: number): string {
+  private encodeWAVBase64(samples: number[], sampleRate: number, detectedPeak: number = 0): string {
     const numSamples = samples.length;
     const buffer = new ArrayBuffer(44 + numSamples * 2);
     const view = new DataView(buffer);
+
+    // Adaptive gain normalization boosts quiet speakers / tab audio cleanly toward 0.70 peak (max 6x)
+    const gain = detectedPeak > 0.0035 ? Math.min(6.0, Math.max(1.0, 0.70 / detectedPeak)) : 1.0;
 
     const writeString = (offset: number, str: string) => {
       for (let i = 0; i < str.length; i++) {
@@ -318,34 +398,27 @@ export class BrowserMediaCaptureManager {
       }
     };
 
-    // RIFF header
     writeString(0, 'RIFF');
     view.setUint32(4, 36 + numSamples * 2, true);
     writeString(8, 'WAVE');
-
-    // fmt sub-chunk
     writeString(12, 'fmt ');
-    view.setUint32(16, 16, true); // Subchunk1Size (16 for PCM)
-    view.setUint16(20, 1, true);  // AudioFormat (1 = PCM)
-    view.setUint16(22, 1, true);  // NumChannels (1 = Mono)
-    view.setUint32(24, sampleRate, true); // SampleRate
-    view.setUint32(28, sampleRate * 2, true); // ByteRate
-    view.setUint16(32, 2, true);  // BlockAlign
-    view.setUint16(34, 16, true); // BitsPerSample
-
-    // data sub-chunk
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
     writeString(36, 'data');
     view.setUint32(40, numSamples * 2, true);
 
-    // PCM 16-bit signed integer samples
     let offset = 44;
     for (let i = 0; i < numSamples; i++) {
-      const s = Math.max(-1, Math.min(1, samples[i]));
+      const s = Math.max(-1, Math.min(1, samples[i] * gain));
       view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
       offset += 2;
     }
 
-    // Convert to binary string in chunks to prevent stack overflow
     let binary = '';
     const bytes = new Uint8Array(buffer);
     const chunkSize = 8192;
@@ -366,6 +439,7 @@ export class BrowserMediaCaptureManager {
         this.recognition.lang = 'en-US';
 
         this.recognition.onresult = (event: any) => {
+          if (this.monitoringPaused) return;
           let interimTranscript = '';
           let finalTranscript = '';
 
@@ -380,31 +454,28 @@ export class BrowserMediaCaptureManager {
 
           const timestampSec = (Date.now() - this.startTime) / 1000.0;
 
-          // Emit interim transcript immediately so every single word is visible as spoken
           if (interimTranscript.trim() && this.callbacks?.onInterimTranscript) {
             this.callbacks.onInterimTranscript(interimTranscript.trim(), timestampSec, 'Speaker');
           }
 
-          // Emit final transcript when phrase is completed
-          if (finalTranscript.trim() && this.callbacks?.onTranscriptChunk) {
+          // When Web Audio PCM streaming is active, let server-side mixed Whisper commit authoritative segments
+          // so tab + mic speakers never collide or drop. Only commit Web Speech when PCM capture is unavailable.
+          const hasActivePcmStream = !!(this.audioProcessor && (this.audioSourceNode || this.micSourceNode));
+          if (finalTranscript.trim() && this.callbacks?.onTranscriptChunk && !hasActivePcmStream) {
             this.lastWebSpeechTime = Date.now();
-            this.callbacks.onTranscriptChunk(finalTranscript.trim(), timestampSec, 'Speaker');
+            this.callbacks.onTranscriptChunk(finalTranscript.trim(), timestampSec, 'Speaker', 'webspeech');
           }
         };
 
         this.recognition.onerror = (e: any) => {
-          if (e.error === 'no-speech') {
-            return; // Normal pause in conversation
-          }
+          if (e.error === 'no-speech') return;
           if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
             this.speechDenied = true;
           }
-          console.warn('Speech recognition status:', e.error);
         };
 
         this.recognition.onend = () => {
           if (this.recognitionRestartTimer) clearTimeout(this.recognitionRestartTimer);
-          // Debounced restart (300ms) to allow Chrome's audio subsystem to clean up and prevent InvalidStateError
           if (!this.speechDenied && this.mediaStream && this.mediaStream.active) {
             this.recognitionRestartTimer = setTimeout(() => {
               try {
@@ -425,6 +496,7 @@ export class BrowserMediaCaptureManager {
 
   stopCapture() {
     this.speechDenied = false;
+    this.monitoringPaused = false;
     this.workerTimer.stop();
     if (this.fallbackIntervalId) {
       clearInterval(this.fallbackIntervalId);
@@ -434,7 +506,7 @@ export class BrowserMediaCaptureManager {
       clearTimeout(this.recognitionRestartTimer);
       this.recognitionRestartTimer = null;
     }
-    this.prevThumbData = null;
+    this.prevRegionThumbMap.clear();
     if (this.audioProcessor) {
       try {
         this.audioProcessor.disconnect();
@@ -449,6 +521,10 @@ export class BrowserMediaCaptureManager {
     if (this.micSourceNode) {
       try { this.micSourceNode.disconnect(); } catch (_) {}
       this.micSourceNode = null;
+    }
+    if (this.mixerGain) {
+      try { this.mixerGain.disconnect(); } catch (_) {}
+      this.mixerGain = null;
     }
     if (this.silentGain) {
       try { this.silentGain.disconnect(); } catch (_) {}

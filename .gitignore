@@ -51,9 +51,11 @@ data/sessions/demo_cybersecurity_module_2/exports/*.pptx
 data/sessions/demo_cybersecurity_module_2/screenshots/thumb_*.jpg
 data/sessions/demo_cybersecurity_module_2/screenshots/frame_*.jpg
 
-# Database
+# Database & Secrets Vault
 data/learnlens.db-journal
 data/learnlens.db-wal
+data/.vault_key
+data/sessions/demo_cybersecurity_module_2/exports/*.png
 
 # Scratch files
 scratch/
