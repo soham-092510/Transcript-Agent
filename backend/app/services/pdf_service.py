@@ -29,13 +29,21 @@ class PDFGenerationService:
     """
 
     @classmethod
-    async def generate_pdf(cls, session_id: str, pdf_type: str = "teaching_report") -> str:
+    async def generate_pdf(
+        cls,
+        session_id: str,
+        pdf_type: str = "teaching_report",
+        frame_ids: Optional[List[str]] = None,
+    ) -> str:
         session = DatabaseManager.get_session(session_id)
         if not session:
             raise ValueError(f"Session {session_id} not found")
 
         concepts = DatabaseManager.get_concepts(session_id)
         frames = DatabaseManager.get_frames(session_id)
+        if frame_ids is not None and len(frame_ids) > 0:
+            by_id = {f.id: f for f in frames}
+            frames = [by_id[fid] for fid in frame_ids if fid in by_id]
         segments = DatabaseManager.get_transcript_segments(session_id)
         
         session_dir = get_session_dir(session_id)
@@ -62,7 +70,8 @@ class PDFGenerationService:
 
     @classmethod
     def _build_slide_only_pdf(cls, file_path: str, session, frames):
-        """Builds pure 16:9 widescreen slide deck PDF matching exact video dimensions."""
+        """Builds pure 16:9 widescreen slide deck PDF preserving capture/selected order."""
+        from PIL import Image as PILImage
         page_w = 10 * inch       # 720 points
         page_h = 5.625 * inch    # 405 points (exact 16:9)
         c = canvas.Canvas(file_path, pagesize=(page_w, page_h))
@@ -80,7 +89,19 @@ class PDFGenerationService:
         else:
             for f, img_file in resolved_frames:
                 try:
-                    c.drawImage(img_file, 0, 0, width=page_w, height=page_h)
+                    with PILImage.open(img_file) as im:
+                        iw, ih = im.size
+                    aspect = iw / max(1, ih)
+                    target_aspect = page_w / page_h
+                    if abs(aspect - target_aspect) < 0.06:
+                        c.drawImage(img_file, 0, 0, width=page_w, height=page_h)
+                    else:
+                        draw_w = page_w
+                        draw_h = draw_w / aspect
+                        if draw_h > page_h:
+                            draw_h = page_h
+                            draw_w = draw_h * aspect
+                        c.drawImage(img_file, (page_w - draw_w) / 2, (page_h - draw_h) / 2, width=draw_w, height=draw_h)
                     c.showPage()
                 except Exception as e:
                     print(f"Canvas slide draw error: {e}")

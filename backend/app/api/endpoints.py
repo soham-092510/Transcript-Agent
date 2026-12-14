@@ -4,7 +4,7 @@ import base64
 import asyncio
 from typing import List, Optional
 from pydantic import BaseModel
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query
+from fastapi import APIRouter, Body, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from backend.app.core.config import settings
@@ -21,7 +21,7 @@ from backend.app.models.schemas import (
     ArtifactGenerateStudioRequest
 )
 from backend.app.db.database import DatabaseManager, get_session_dir, resolve_frame_path
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Query, Depends
+from fastapi import APIRouter, Body, HTTPException, UploadFile, File, Form, Query, Depends
 from backend.app.services.screenshot_service import screenshot_service
 from backend.app.services.knowledge_service import knowledge_service
 from backend.app.services.rag_service import rag_service
@@ -575,22 +575,33 @@ async def hyper_ingest_url_endpoint(req: HyperIngestUrlRequest):
         "message": f"Successfully ingested course stream from {req.url}"
     }
 
+class SlideOnlyExportRequest(BaseModel):
+    frame_ids: Optional[List[str]] = None
+
 @router.post("/sessions/{session_id}/export/slide-pdf")
-async def export_slide_only_pdf(session_id: str):
+async def export_slide_only_pdf(session_id: str, req: Optional[SlideOnlyExportRequest] = Body(default=None)):
     """
-    Generates pure 16:9 widescreen slide deck PDF matching exact video dimensions
-    with full-bleed slide images and zero margins.
+    Generates pure 16:9 widescreen slide deck PDF from all screenshots in order
+    (or strictly from user-selected `frame_ids` in their chosen order).
     """
-    output_path = await pdf_service.generate_pdf(session_id, pdf_type="slide_only")
+    output_path = await pdf_service.generate_pdf(
+        session_id,
+        pdf_type="slide_only",
+        frame_ids=req.frame_ids if req else None,
+    )
     filename = os.path.basename(output_path)
     return {"status": "SUCCESS", "filename": filename, "download_url": f"/api/exports/{session_id}/{filename}"}
 
 @router.post("/sessions/{session_id}/export/slide-pptx")
-async def export_slide_only_pptx(session_id: str):
+async def export_slide_only_pptx(session_id: str, req: Optional[SlideOnlyExportRequest] = Body(default=None)):
     """
-    Generates pure 16:9 widescreen PowerPoint deck matching exact video dimensions.
+    Generates normal ordered screenshot-only 16:9 PowerPoint deck from all captured
+    screenshots (or strictly from user-selected `frame_ids` in their chosen order).
     """
-    output_path = await ppt_service.generate_slide_only_presentation(session_id)
+    output_path = await ppt_service.generate_slide_only_presentation(
+        session_id,
+        frame_ids=req.frame_ids if req else None,
+    )
     filename = os.path.basename(output_path)
     return {"status": "SUCCESS", "filename": filename, "download_url": f"/api/exports/{session_id}/{filename}"}
 

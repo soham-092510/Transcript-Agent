@@ -501,9 +501,11 @@ export const api = {
   },
 
   // 16:9 Video-Size Only Slide Exports
-  async exportSlideOnlyPdf(sessionId: string): Promise<{ status: string; filename: string; download_url: string }> {
+  async exportSlideOnlyPdf(sessionId: string, frameIds?: string[]): Promise<{ status: string; filename: string; download_url: string }> {
     const res = await fetch(`${API_BASE}/sessions/${sessionId}/export/slide-pdf`, {
       method: 'POST',
+      headers: frameIds ? { 'Content-Type': 'application/json' } : undefined,
+      body: frameIds ? JSON.stringify({ frame_ids: frameIds }) : undefined,
     });
     const data = await res.json();
     if (data && data.download_url) {
@@ -512,9 +514,11 @@ export const api = {
     return data;
   },
 
-  async exportSlideOnlyPptx(sessionId: string): Promise<{ status: string; filename: string; download_url: string }> {
+  async exportSlideOnlyPptx(sessionId: string, frameIds?: string[]): Promise<{ status: string; filename: string; download_url: string }> {
     const res = await fetch(`${API_BASE}/sessions/${sessionId}/export/slide-pptx`, {
       method: 'POST',
+      headers: frameIds ? { 'Content-Type': 'application/json' } : undefined,
+      body: frameIds ? JSON.stringify({ frame_ids: frameIds }) : undefined,
     });
     const data = await res.json();
     if (data && data.download_url) {

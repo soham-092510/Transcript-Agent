@@ -13,9 +13,12 @@ import {
   Eye,
   RotateCw,
   Crop,
+  ChevronLeft,
+  ChevronRight,
+  Check,
 } from 'lucide-react';
 import { LearningSession, PreviewSlideMeta, ValidationReport, FrameCapture, CaptureRegion } from '../types';
-import { api, getExportDownloadUrl } from '../services/api';
+import { api, getExportDownloadUrl, getFrameThumbnailUrl, getFrameImageUrl } from '../services/api';
 
 interface StudyArtifactsProps {
   session: LearningSession;
@@ -70,6 +73,55 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
   const [conceptMapData, setConceptMapData] = useState<any | null>(null);
   const [formulaItems, setFormulaItems] = useState<any[]>([]);
 
+  // Selectable & reorderable screenshot queue for Classic Screenshot-Only PPTX / PDF
+  const [orderedFrameIds, setOrderedFrameIds] = useState<string[]>(() => frames.map(f => f.id));
+  const [selectedFrameIds, setSelectedFrameIds] = useState<Set<string>>(() => new Set(frames.map(f => f.id)));
+
+  React.useEffect(() => {
+    setOrderedFrameIds(prev => {
+      const existing = new Set(prev);
+      const validIds = new Set(frames.map(f => f.id));
+      const kept = prev.filter(id => validIds.has(id));
+      const added = frames.filter(f => !existing.has(f.id)).map(f => f.id);
+      return [...kept, ...added];
+    });
+    setSelectedFrameIds(prev => {
+      const valid = new Set(frames.map(f => f.id));
+      const next = new Set(Array.from(prev).filter(id => valid.has(id)));
+      for (const f of frames) {
+        if (!prev.has(f.id) && next.size === prev.size) {
+          next.add(f.id);
+        }
+      }
+      return next.size === 0 && frames.length > 0 && prev.size === 0
+        ? new Set(frames.map(f => f.id))
+        : next;
+    });
+  }, [frames]);
+
+  const orderedFramesForPicker = orderedFrameIds
+    .map(id => frames.find(f => f.id === id))
+    .filter((f): f is FrameCapture => Boolean(f));
+
+  const activeSelectedOrderedIds = orderedFrameIds.filter(id => selectedFrameIds.has(id));
+
+  const toggleSelectFrame = (id: string) => {
+    setSelectedFrameIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const moveFrameOrder = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= orderedFrameIds.length) return;
+    const copy = [...orderedFrameIds];
+    [copy[idx], copy[target]] = [copy[target], copy[idx]];
+    setOrderedFrameIds(copy);
+  };
+
   const handleCreatePPT = async () => {
     setIsGeneratingPPT(true);
     try {
@@ -116,7 +168,8 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
   const handleCreateSlideOnlyPdf = async () => {
     setIsGeneratingSlideOnlyPdf(true);
     try {
-      const res = await api.exportSlideOnlyPdf(session.id);
+      const ids = activeSelectedOrderedIds.length > 0 ? activeSelectedOrderedIds : undefined;
+      const res = await api.exportSlideOnlyPdf(session.id, ids);
       if (res?.download_url) setLastSlideOnlyPdfUrl(getExportDownloadUrl(res.download_url));
     } finally {
       setIsGeneratingSlideOnlyPdf(false);
@@ -126,7 +179,8 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
   const handleCreateSlideOnlyPptx = async () => {
     setIsGeneratingSlideOnlyPptx(true);
     try {
-      const res = await api.exportSlideOnlyPptx(session.id);
+      const ids = activeSelectedOrderedIds.length > 0 ? activeSelectedOrderedIds : undefined;
+      const res = await api.exportSlideOnlyPptx(session.id, ids);
       if (res?.download_url) setLastSlideOnlyPptxUrl(getExportDownloadUrl(res.download_url));
     } finally {
       setIsGeneratingSlideOnlyPptx(false);
@@ -431,36 +485,44 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
-                <Zap className="w-3.5 h-3.5 text-amber-400" />
-                Pure 16:9 Full-Bleed Clean Slides
+            <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
+                  <Zap className="w-3.5 h-3.5 text-amber-400" />
+                  Classic Screenshot-Only PPT & PDF (Exact Order)
+                </div>
+                <span className="text-[10px] font-mono text-amber-300">
+                  {activeSelectedOrderedIds.length} / {frames.length} selected
+                </span>
               </div>
+              <p className="text-[10px] text-slate-300 leading-snug">
+                Pure 16:9 deck made directly from your captured screenshots in order — customize selection & order below.
+              </p>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={handleCreateSlideOnlyPdf}
-                  disabled={isGeneratingSlideOnlyPdf}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:bg-slate-800 cursor-pointer"
+                  onClick={handleCreateSlideOnlyPptx}
+                  disabled={isGeneratingSlideOnlyPptx || frames.length === 0}
+                  className="px-3 py-1.5 rounded-lg bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-110 disabled:opacity-50 text-slate-950 text-[11px] font-extrabold cursor-pointer shadow-sm"
                 >
-                  {isGeneratingSlideOnlyPdf ? 'Building...' : '16:9 Slide PDF'}
+                  {isGeneratingSlideOnlyPptx ? 'Building PPT...' : `Normal Screenshot PPT (${activeSelectedOrderedIds.length})`}
                 </button>
-                {lastSlideOnlyPdfUrl && (
-                  <a href={lastSlideOnlyPdfUrl} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold">
-                    Download PDF
+                {lastSlideOnlyPptxUrl && (
+                  <a href={lastSlideOnlyPptxUrl} download className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1">
+                    <Download className="w-3 h-3" /> Download PPTX
                   </a>
                 )}
                 <button
                   type="button"
-                  onClick={handleCreateSlideOnlyPptx}
-                  disabled={isGeneratingSlideOnlyPptx}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:bg-slate-800 cursor-pointer"
+                  onClick={handleCreateSlideOnlyPdf}
+                  disabled={isGeneratingSlideOnlyPdf || frames.length === 0}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-400/40 text-[11px] font-bold text-amber-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
-                  {isGeneratingSlideOnlyPptx ? 'Building...' : '16:9 Slide PPTX'}
+                  {isGeneratingSlideOnlyPdf ? 'Building PDF...' : `Screenshot PDF (${activeSelectedOrderedIds.length})`}
                 </button>
-                {lastSlideOnlyPptxUrl && (
-                  <a href={lastSlideOnlyPptxUrl} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[11px] font-bold">
-                    Download PPTX
+                {lastSlideOnlyPdfUrl && (
+                  <a href={lastSlideOnlyPdfUrl} target="_blank" rel="noreferrer" className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1">
+                    <Download className="w-3 h-3" /> Open PDF
                   </a>
                 )}
               </div>
@@ -468,6 +530,116 @@ export const StudyArtifacts: React.FC<StudyArtifactsProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Interactive Screenshot Selector & Reorder Strip for Classic Screenshot PPT/PDF */}
+      {frames.length > 0 && (
+        <div className="ll-cmd-panel p-5 rounded-2xl space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-bold text-white text-sm flex items-center gap-2">
+                <Layers className="w-4 h-4 text-amber-400" />
+                Select & Reorder Screenshots for Classic PPT ({activeSelectedOrderedIds.length} Selected)
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Click any screenshot to include/exclude it, or use arrows to reorder slides before building your Screenshot-Only PPTX / PDF.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSelectedFrameIds(new Set(frames.map(f => f.id)))}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:border-cyan-400 cursor-pointer font-semibold"
+              >
+                Select All ({frames.length})
+              </button>
+              {regionFrameCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFrameIds(new Set(frames.filter(f => Boolean(f.region_id)).map(f => f.id)))}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer font-semibold"
+                >
+                  Region Crops Only ({regionFrameCount})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedFrameIds(new Set())}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-400 hover:text-rose-300 cursor-pointer font-semibold"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-stretch gap-3 overflow-x-auto pb-2 scrollbar-thin">
+            {orderedFramesForPicker.map((frame, idx) => {
+              const isSelected = selectedFrameIds.has(frame.id);
+              return (
+                <div
+                  key={frame.id}
+                  className={`w-40 shrink-0 rounded-xl border p-2 transition-all flex flex-col justify-between ${
+                    isSelected
+                      ? 'border-amber-400 bg-amber-500/10 shadow-[0_0_14px_rgba(245,158,11,0.22)]'
+                      : 'border-slate-800 bg-slate-900/50 opacity-55 hover:opacity-90'
+                  }`}
+                >
+                  <div
+                    onClick={() => toggleSelectFrame(frame.id)}
+                    className="relative aspect-video rounded-lg overflow-hidden bg-slate-950 cursor-pointer mb-2"
+                  >
+                    <img
+                      src={getFrameThumbnailUrl(frame.id)}
+                      alt={`Slide ${idx + 1}`}
+                      className="w-full h-full object-cover"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src = getFrameImageUrl(frame.id);
+                      }}
+                    />
+                    <span
+                      className={`absolute top-1.5 left-1.5 w-5 h-5 rounded-md flex items-center justify-center text-[10px] font-extrabold border ${
+                        isSelected
+                          ? 'bg-amber-400 text-slate-950 border-amber-300'
+                          : 'bg-slate-950/85 text-slate-400 border-slate-700'
+                      }`}
+                    >
+                      {isSelected ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : idx + 1}
+                    </span>
+                    <span className="absolute bottom-1 right-1 px-1.5 py-0.2 rounded bg-slate-950/90 text-cyan-300 font-mono text-[9px] font-bold">
+                      {frame.timestamp_formatted}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1 text-[10px] text-slate-300">
+                    <span className="truncate font-semibold">
+                      #{idx + 1} {frame.category}
+                    </span>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => moveFrameOrder(idx, -1)}
+                        disabled={idx === 0}
+                        className="p-0.5 rounded hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="Move earlier"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveFrameOrder(idx, 1)}
+                        disabled={idx === orderedFramesForPicker.length - 1}
+                        className="p-0.5 rounded hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+                        title="Move later"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Rendered Flashcards Deck */}
       {flashcards.length > 0 && (

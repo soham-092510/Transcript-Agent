@@ -59,10 +59,15 @@ class PPTGenerationService:
         return cleaned
 
     @classmethod
-    async def generate_slide_only_presentation(cls, session_id: str) -> str:
+    async def generate_slide_only_presentation(
+        cls,
+        session_id: str,
+        frame_ids: Optional[List[str]] = None,
+    ) -> str:
         """
-        Creates a pure 16:9 widescreen PowerPoint deck containing ONLY the captured
-        slide changes matching exact video dimensions with full bleed and zero distortion.
+        Classic Screenshot-Only 16:9 PowerPoint deck:
+        - When `frame_ids` is provided, uses ONLY the selected screenshots in the exact user-chosen order.
+        - Otherwise includes every captured screenshot in chronological capture order (deduplicating identical hashes).
         """
         session = DatabaseManager.get_session(session_id)
         if not session:
@@ -78,15 +83,24 @@ class PPTGenerationService:
         prs.slide_height = Inches(7.5)
         blank_layout = prs.slide_layouts[6]
 
+        if frame_ids is not None and len(frame_ids) > 0:
+            by_id = {f.id: f for f in frames}
+            ordered_candidates = [by_id[fid] for fid in frame_ids if fid in by_id]
+        else:
+            ordered_candidates = frames
+
         resolved_frames = []
+        seen_ids = set()
         seen_hashes = set()
-        candidate_frames = cls._filter_clean_region_frames(frames)
-        for f in candidate_frames:
-            if f.p_hash and f.p_hash in seen_hashes:
+        for f in ordered_candidates:
+            if f.id in seen_ids:
+                continue
+            if frame_ids is None and f.p_hash and f.p_hash in seen_hashes:
                 continue
             p = resolve_frame_path(f.image_path, session.id)
             if p and p.is_file():
                 resolved_frames.append((f, str(p)))
+                seen_ids.add(f.id)
                 if f.p_hash:
                     seen_hashes.add(f.p_hash)
 
@@ -99,10 +113,26 @@ class PPTGenerationService:
             p.font.bold = True
             p.font.color.rgb = TEXT_DARK
         else:
+            slide_w_in, slide_h_in = 13.333, 7.5
             for _, img_file in resolved_frames:
                 slide = prs.slides.add_slide(blank_layout)
                 try:
-                    slide.shapes.add_picture(img_file, Inches(0), Inches(0), width=Inches(13.333), height=Inches(7.5))
+                    with PILImage.open(img_file) as im:
+                        iw, ih = im.size
+                    aspect = iw / max(1, ih)
+                    target_aspect = slide_w_in / slide_h_in
+                    if abs(aspect - target_aspect) < 0.06:
+                        slide.shapes.add_picture(img_file, Inches(0), Inches(0), width=Inches(slide_w_in), height=Inches(slide_h_in))
+                    else:
+                        cls._paint_white_canvas(slide)
+                        draw_w = slide_w_in
+                        draw_h = draw_w / aspect
+                        if draw_h > slide_h_in:
+                            draw_h = slide_h_in
+                            draw_w = draw_h * aspect
+                        px = Inches((slide_w_in - draw_w) / 2)
+                        py = Inches((slide_h_in - draw_h) / 2)
+                        slide.shapes.add_picture(img_file, px, py, width=Inches(draw_w), height=Inches(draw_h))
                 except Exception as e:
                     logger.warning(f"Slide picture add failed: {e}")
 

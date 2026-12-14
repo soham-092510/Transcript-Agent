@@ -393,7 +393,26 @@ def test_multiagent_collaboration_rag_isolation_quiz_mastery_and_pptx_audit():
             )
             assert len(slide_text) > 10
 
-        # 5. Path traversal guard on export download
+        # 5. Classic Ordered Screenshot-Only PPT & PDF (default all screenshots + user-selected custom order)
+        classic_all = client.post(f"/api/sessions/{sA}/export/slide-pptx")
+        assert classic_all.status_code == 200
+        dl_all = client.get(classic_all.json()["download_url"])
+        assert dl_all.status_code == 200
+        prs_all = Presentation(io.BytesIO(dl_all.content))
+        assert len(prs_all.slides) == 3
+
+        classic_sel = client.post(f"/api/sessions/{sA}/export/slide-pptx", json={"frame_ids": [f2.id, f1.id]})
+        assert classic_sel.status_code == 200
+        dl_sel = client.get(classic_sel.json()["download_url"])
+        assert dl_sel.status_code == 200
+        prs_sel = Presentation(io.BytesIO(dl_sel.content))
+        assert len(prs_sel.slides) == 2
+
+        classic_pdf_sel = client.post(f"/api/sessions/{sA}/export/slide-pdf", json={"frame_ids": [f2.id]})
+        assert classic_pdf_sel.status_code == 200
+        assert client.get(classic_pdf_sel.json()["download_url"]).status_code == 200
+
+        # 6. Path traversal guard on export download
         trav = client.get(f"/api/exports/{sA}/..%2F..%2Fmain.py")
         assert trav.status_code in (400, 403, 404)
     finally:
